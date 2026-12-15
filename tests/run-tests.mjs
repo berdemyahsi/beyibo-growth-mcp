@@ -28,8 +28,8 @@ await test("package, executable and registry agree", () => {
   assert.deepEqual(pkg.dependencies, {});
   assert.equal(pkg.bin[pkg.name], "./" + bin);
   assert.equal(pkg.mcpName, manifest.name);
-  assert.equal(manifest.packages[0].identifier, pkg.name);
-  assert.equal(manifest.packages[0].version, pkg.version);
+  assert.equal(manifest.packages[0].registryType, "oci");
+  assert.equal(manifest.packages[0].identifier, `ghcr.io/berdemyahsi/${pkg.name}:${pkg.version}`);
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.packages[0].transport.type, "stdio");
 });

@@ -4,7 +4,13 @@ Seven offline tools for mobile growth teams. Analyze ad spend, compare subscript
 
 Node.js 18+ · ESM · MIT · zero package dependencies. The server reads stdin and writes JSON-RPC to stdout. It has no API keys, telemetry, network calls, file uploads or account access. Your MCP client may still send tool inputs and outputs to its model provider. Remove personal data before sharing reviews.
 
-[Beyibo](https://beyibo.com/) · [Free web tools](https://beyibo.com/tools/) · [Growth Studio for Chrome](https://chromewebstore.google.com/detail/beyibo-growth-studio-%E2%80%94-5/efdkigkoeoohpkhnahnbfdcdcdccijcp)
+[Beyibo](https://beyibo.com/) · [Free web tools](https://beyibo.com/tools/) · [Growth Studio for Chrome](https://chromewebstore.google.com/detail/beyibo-growth-studio-%E2%80%94-5/efdkigkoeoohpkhnahnbfdcdcdccijcp) · [Glama listing](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp)
+
+## Glama
+
+[![beyibo-growth-mcp MCP server](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp/badges/score.svg)](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp)
+
+Browse all 7 tools, inspect the server's quality and security score, or test it directly in your browser with the [Glama MCP Inspector](https://glama.ai/mcp/inspector) on the [beyibo-growth-mcp Glama page](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp).
 
 ## Run
 
