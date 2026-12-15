@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.berdemyahsi/beyibo-growth-mcp",
+  "title": "Beyibo Growth",
+  "description": "Offline app-growth tools for ads, pricing, reviews, ASO, creative research and paywall economics.",
+  "version": "1.0.0",
+  "websiteUrl": "https://beyibo.com/mcp/",
+  "repository": {
+    "url": "https://github.com/berdemyahsi/beyibo-growth-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "beyibo-growth-mcp",
+      "version": "1.0.0",
+      "runtimeHint": "npx",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

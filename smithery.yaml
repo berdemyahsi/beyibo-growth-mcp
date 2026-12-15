@@ -1,0 +1,9 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties: {}
+    additionalProperties: false
+  commandFunction: |-
+    () => ({ command: "node", args: ["bin/beyibo-growth-mcp.mjs"] })
+  exampleConfig: {}

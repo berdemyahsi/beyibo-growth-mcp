@@ -1,0 +1,134 @@
+# beyibo-growth-mcp
+
+Seven offline tools for mobile growth teams. Analyze ad spend, compare subscription prices, inspect competitor copy, group complaints, check store listings and model payback.
+
+Node.js 18+ · ESM · MIT · zero package dependencies. The server reads stdin and writes JSON-RPC to stdout. It has no API keys, telemetry, network calls, file uploads or account access. Your MCP client may still send tool inputs and outputs to its model provider. Remove personal data before sharing reviews.
+
+[Beyibo](https://beyibo.com/) · [Free web tools](https://beyibo.com/tools/) · [Growth Studio for Chrome](https://chromewebstore.google.com/detail/beyibo-growth-studio-%E2%80%94-5/efdkigkoeoohpkhnahnbfdcdcdccijcp)
+
+## Run
+
+From a checkout, run the server directly. No install step is needed.
+
+```sh
+node bin/beyibo-growth-mcp.mjs
+```
+
+From the public GitHub repository, use Node, npm and Git. Fetching the package requires connectivity. The server itself runs offline.
+
+```sh
+npx -y github:berdemyahsi/beyibo-growth-mcp
+```
+
+A silent process is expected while waiting for input. To test from an MCP client, ask it to call `find_search_term_waste` with `{"useSample":true}` and explain the deduplicated waste. The fictional report totals 1,006.06 in modeled waste.
+
+## Connect a client
+
+### Claude Desktop, Cursor and Windsurf
+
+Merge the following entry into the host's JSON configuration. Keep any existing servers.
+
+```json
+{
+  "mcpServers": {
+    "beyibo-growth": {
+      "command": "npx",
+      "args": ["-y", "github:berdemyahsi/beyibo-growth-mcp"]
+    }
+  }
+}
+```
+
+| Client | Where to put it |
+| --- | --- |
+| Claude Desktop | Settings → Developer → Edit Config. On macOS use `~/Library/Application Support/Claude/claude_desktop_config.json`. On Windows use `%APPDATA%\Claude\claude_desktop_config.json`. Restart Claude. |
+| Cursor | Use `.cursor/mcp.json` in the project or `~/.cursor/mcp.json` for your user. Enable the server in MCP settings. |
+| Windsurf | Open Cascade’s MCP settings and edit the raw configuration, typically `~/.codeium/windsurf/mcp_config.json`. Refresh the server list. |
+
+For an offline checkout, replace the server entry's command and arguments with `"command": "node", "args": ["/absolute/path/to/beyibo-growth-mcp/bin/beyibo-growth-mcp.mjs"]`. Use the absolute path to Node if the app cannot find it. On Windows, hosts that require a shell for npx can use `"command": "cmd", "args": ["/c", "npx", "-y", "github:berdemyahsi/beyibo-growth-mcp"]`.
+
+### Claude Code
+
+```sh
+claude mcp add --transport stdio beyibo-growth -- npx -y github:berdemyahsi/beyibo-growth-mcp
+claude mcp get beyibo-growth
+```
+
+### Codex
+
+```sh
+codex mcp add beyibo-growth -- npx -y github:berdemyahsi/beyibo-growth-mcp
+codex mcp get beyibo-growth
+```
+
+## Tools
+
+Each tool accepts `{"useSample":true}` on its own. For real inputs, omit `useSample`. The same JSON object is available as text and as `structuredContent`. Invalid tool arguments return `isError: true`. No tool applies changes.
+
+| Tool | Inputs | Returns |
+| --- | --- | --- |
+| `analyze_apple_ads_bids` | `csvText`, optional `targetCpt`, `targetCpa`, `minClicks`, `brandTerms` | Ranked PAUSE, CUT, RAISE and HOLD recommendations, estimated weekly waste, zero-trial bleeders, negatives and Apple UPDATE CSV |
+| `find_search_term_waste` | `csvText`, optional `minSpend`, `brandTerms`, `maxNgrams` | Ranked 1–3 word phrases, exact terms, deduplicated loss and Google Ads Editor negatives CSV |
+| `calculate_ppp_pricing` | `baseUsdPrice`, optional `billingPeriod`, `storeFeePercent`, `arbitrageFloorRatio`, `countries` | Local prices, VAT-adjusted proceeds and CSV for up to 42 markets |
+| `score_ad_wedges` | `ads` with `advertiser`, `copy` and optional `hook`, `cta`, `format`, `daysActive` | Ranked creative angles, hook/CTA/format counts, similar copy groups and a test brief |
+| `cluster_app_reviews` | `reviews` with `rating`, a `body` or `title`, optional `version` and ISO date `date` | 1–2 star themes, severity, quotes, possible release spikes and fix briefs |
+| `audit_aso_metadata` | `ios` with title, subtitle, keywords and/or `android` with title, shortDescription, fullDescription. Partial objects work. | Field lengths, remaining space, iOS word overlap, wording flags and top token density |
+| `calculate_paywall_unit_economics` | `cpi`, `installToTrialRate`, `trialToPaidRate`, `price`, either `monthlyRetentionRate` or `periods`, optional `storeFeePercent` and `refundRate` | D0/D30/D365 net LTV per payer and install, payer CAC, D365 LTV/CAC, payback month and break-even CPI and cost per trial |
+
+### Sample arguments
+
+```json
+{
+  "analyze_apple_ads_bids": {"csvText":"Keyword,Spend,Taps,Trials,Max CPT Bid\nsleep,50,40,0,1.50", "brandTerms":["Beyibo"]},
+  "find_search_term_waste": {"csvText":"Campaign,Ad group,Search term,Cost,Conversions\nUS,Core,free template,12,0", "minSpend":5},
+  "calculate_ppp_pricing": {"baseUsdPrice":9.99,"billingPeriod":"monthly","countries":["US","GB","TR"]},
+  "score_ad_wedges": {"ads":[{"advertiser":"A","copy":"Tired of typing? Scan a meal in seconds.","format":"video","daysActive":45}]},
+  "cluster_app_reviews": {"reviews":[{"rating":1,"body":"It crashes on launch.","version":"2.5","date":"2026-01-08"}]},
+  "audit_aso_metadata": {"ios":{"title":"Sleep Diary","subtitle":"Track sleep","keywords":"sleep,journal"},"android":{"title":"Sleep Diary"}},
+  "calculate_paywall_unit_economics": {"cpi":2,"installToTrialRate":0.2,"trialToPaidRate":0.4,"price":10,"storeFeePercent":15,"monthlyRetentionRate":0.8,"refundRate":0.05}
+}
+```
+
+### Assumptions and limits
+
+1. **Apple Ads.** Use one currency and a closed attribution window. Include Keyword, Spend and Trials or Conversions. Installs can substitute with a warning. Add Search Term for negative candidates. The engine scales its default conversion thresholds with `targetCpa` (default 7). The default zero-trial pause threshold is 25. `targetCpt` caps the tap bid. Dates determine weekly estimates, with a seven-day fallback. Include Keyword ID, Campaign ID, Ad Group ID, Match Type and Max CPT Bid for the [Apple bulk template](https://ads.apple.com/app-store/help/keywords/0014-add-and-manage-keywords). Check `uploadReady` and warnings before importing. Search Match has no editable keyword bid.
+2. **Google Ads.** Include Search term, Cost and Conversions. Campaign and Ad group scope the upload. The default spend threshold is 5. Wrong-intent terms may flag below it. The CPA ceiling is 1.5 times the account average. `recoverableWaste` combines zero-conversion loss with excess spend on converters. Phrase and exact rows overlap. Only zero-conversion losses qualify for negatives. Review both providers' exports manually. Savings are estimates.
+3. **Pricing.** The bundled 2026-12-01 snapshot supplies illustrative FX, VAT and PPP inputs. Verify current rates and store price points. The local price ratio starts at 1 + 0.65 × (PPP index − 1), subject to a default floor of 0.35 and local price endings. Net proceeds remove embedded VAT before commission. Weekly, monthly and annual periods label the supplied price. Fees are 15 (default) or 30 percentage points.
+4. **Payback.** Supply pre-tax monthly price and rates from 0 to 1. Refunds default to zero. The first possible charge is D0. D30 includes one renewal and D365 includes twelve. Expected payments follow geometric retention or a fixed charge count. The D365 payer LTV multiplied by trial-to-paid gives break-even cost per trial. Multiply again by install-to-trial for CPI. Payback month zero is immediate. Null means undefined CAC or no modeled payback.
+5. **Research.** English-oriented heuristics identify patterns. Ad indices start at 1. Similarity uses token overlap within an advertiser. Ad longevity cannot establish ROAS. A review can support multiple themes. ASO counts Unicode code points against iOS 30/30/100 and Android 30/80/4000. The iOS audit also reports keyword UTF-8 bytes. Wording flags require human review. See [Apple metadata guidance](https://developer.apple.com/app-store/product-page/) and [Google Play metadata guidance](https://support.google.com/googleplay/android-developer/answer/9898842).
+
+## Prompts
+
+Each accepts an optional string argument named `context`.
+
+| Prompt | Task |
+| --- | --- |
+| `apple_bid_review` | Prioritize bid changes and check missing IDs |
+| `negative_keyword_audit` | Review negative candidates and collisions |
+| `local_price_test` | Model a regional price test and required volume lift |
+| `creative_test` | Compare two openers with one shared proof sequence |
+| `review_to_fix` | Convert quoted complaints into testable fixes |
+| `store_to_paywall` | Compare listing promises with subscription payback |
+
+## Resources
+
+| URI | Contents |
+| --- | --- |
+| `beyibo://guides/ads` | Markdown guide to paid-search columns and exports |
+| `beyibo://guides/subscriptions` | Markdown formulas and supported country codes |
+| `beyibo://guides/organic` | Markdown checklist for creative, review and listing analysis |
+| `beyibo://samples/apple.csv` | 45 fictional Apple Ads rows |
+| `beyibo://samples/google.csv` | 60 fictional Google Ads rows plus totals |
+| `beyibo://samples/ads.json` | 20 fictional ads |
+| `beyibo://samples/reviews.json` | 36 fictional reviews |
+
+## Verify locally
+
+```sh
+node tests/run-tests.mjs
+npm pack --dry-run
+```
+
+The suite runs `node --check` on every module, spawns the CLI, checks both framing modes, and reports spawn-to-initialize latency. Timings depend on the host. The server loads tools, resources and analytics engines on demand.
+
+[Standard stdio](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) uses one UTF-8 JSON-RPC message per line. The server negotiates 2024-11-05 or 2025-03-26, defaults to the latter for unsupported versions, and also accepts byte-counted Content-Length frames. Send `initialize` and `notifications/initialized` before tool discovery. The input limit is 8 MiB per frame, 5,000 CSV rows or reviews, 1,000,000 CSV characters and 500 ads. Split larger inputs by market or campaign and check each report window independently.

@@ -1,0 +1,16 @@
+{
+  "name": "beyibo-growth-mcp",
+  "version": "1.0.0",
+  "description": "Offline app-growth MCP tools for ad spend, creative research, app reviews, ASO, pricing and paywall economics.",
+  "mcpName": "io.github.berdemyahsi/beyibo-growth-mcp",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "bin": { "beyibo-growth-mcp": "./bin/beyibo-growth-mcp.mjs" },
+  "files": ["bin", "src", "server.json", "smithery.yaml", "glama.json"],
+  "scripts": { "start": "node bin/beyibo-growth-mcp.mjs", "test": "node tests/run-tests.mjs" },
+  "license": "MIT",
+  "homepage": "https://beyibo.com/mcp/",
+  "repository": "https://github.com/berdemyahsi/beyibo-growth-mcp",
+  "keywords": ["mcp", "model-context-protocol", "mobile-growth", "aso", "apple-ads", "google-ads", "ppp-pricing", "ad-library", "app-reviews"],
+  "dependencies": {}
+}
