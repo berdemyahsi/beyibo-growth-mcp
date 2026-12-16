@@ -8,6 +8,8 @@ Node.js 18+ · ESM · MIT · zero package dependencies. The server reads stdin a
 
 ## Glama
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-berdemyahsi-beyibo-growth-mcp-37249833/badge.svg)](https://www.tensorblock.co/mcp/servers/github-berdemyahsi-beyibo-growth-mcp-37249833)
+
 [![beyibo-growth-mcp MCP server](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp/badges/score.svg)](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp)
 
 Browse all 7 tools, inspect the server's quality and security score, or test it directly in your browser with the [Glama MCP Inspector](https://glama.ai/mcp/inspector) on the [beyibo-growth-mcp Glama page](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp).
