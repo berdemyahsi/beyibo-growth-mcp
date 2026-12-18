@@ -71,6 +71,7 @@ async function serve() {
   }
   if (remaining !== null || headers) await send(parseError(), true);
   else if (size) await handle(Buffer.concat(parts, size), false);
+  await dispatch.flush();
 }
 
 process.stdout.on("error", e => {

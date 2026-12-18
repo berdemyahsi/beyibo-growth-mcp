@@ -1,6 +1,6 @@
 {
   "name": "beyibo-growth-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Offline app-growth MCP tools for ad spend, creative research, app reviews, ASO, pricing and paywall economics.",
   "mcpName": "io.github.berdemyahsi/beyibo-growth-mcp",
   "type": "module",

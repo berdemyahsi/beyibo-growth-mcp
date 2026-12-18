@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -43,9 +46,17 @@ const wire = (msg, framed) => {
   return Buffer.from(framed ? `Content-Length: ${Buffer.byteLength(body)}\r\nContent-Type: application/json\r\n\r\n${body}` : body + "\n");
 };
 
-async function client(framed, fn) {
+async function client(framed, fn, envOverrides = {}) {
   const start = performance.now();
-  const child = spawn(process.execPath, [bin], { timeout: 30000 });
+  const env = { ...process.env };
+  delete env.BRAINTRUST_API_KEY;
+  delete env.BRAINTRUST_PROJECT;
+  delete env.BRAINTRUST_PROJECT_ID;
+  delete env.BRAINTRUST_API_URL;
+  delete env.BEYIBO_MCP_TRACE_LOG;
+  delete env.BEYIBO_MCP_TRACE_DEBUG;
+  Object.assign(env, envOverrides);
+  const child = spawn(process.execPath, [bin], { timeout: 30000, env });
   const exit = once(child, "close");
   let errors = "", buffer = Buffer.alloc(0), id = 1;
   child.stderr.on("data", chunk => { errors += chunk; });
@@ -101,9 +112,10 @@ async function client(framed, fn) {
   }
 }
 
-const names = ["analyze_apple_ads_bids", "find_search_term_waste", "calculate_ppp_pricing", "score_ad_wedges",
+const analyticalNames = ["analyze_apple_ads_bids", "find_search_term_waste", "calculate_ppp_pricing", "score_ad_wedges",
   "cluster_app_reviews", "audit_aso_metadata", "calculate_paywall_unit_economics"];
-const [bids, waste, prices, ads, reviews, aso, economics] = names;
+const names = [...analyticalNames, "send_feedback"];
+const [bids, waste, prices, ads, reviews, aso, economics, feedback] = names;
 const cohort = { cpi: 2, installToTrialRate: 0.5, trialToPaidRate: 0.25, price: 20, storeFeePercent: 30, refundRate: 0.1 };
 const apple = "Keyword ID,Keyword,Match Type,Campaign ID,Ad Group ID,Max CPT Bid,Taps,Spend,Trials\n";
 const google = "Campaign,Ad group,Search term,Cost,Conversions\n";
@@ -127,28 +139,57 @@ for (const framed of [false, true]) {
       const hello = await read();
       console.log("Spawn to initialize response", (performance.now() - start).toFixed(2), "ms");
       assert.deepEqual(hello, { jsonrpc: "2.0", id: 0, result: {
-        protocolVersion: version, serverInfo: { name: "beyibo-growth-mcp", version: "1.0.0" },
+        protocolVersion: version, serverInfo: { name: "beyibo-growth-mcp", version: "1.1.0" },
         capabilities: { tools: {}, resources: {}, prompts: {} }
       } });
       send(initialized);
       assert.deepEqual(await rpc("ping"), {});
     });
-    await test("tools/list complete schemas", async () => {
+    await test("tools/list complete schemas with intent and send_feedback", async () => {
       const { tools } = await rpc("tools/list");
       assert.deepEqual(tools.map(t => t.name), names);
       assert.ok(tools.every(t => t.description && t.inputSchema.type === "object" && t.inputSchema.additionalProperties === false));
+      assert.ok(tools.every(t => t.inputSchema.properties.intent?.type === "string"));
     });
     const samples = [];
-    for (const [i, name] of names.entries()) {
-      await test(name + " deterministic sample", async () => {
+    for (const [i, name] of analyticalNames.entries()) {
+      await test(name + " deterministic sample and intent support", async () => {
         const data = await call(name, { useSample: true });
-        assert.deepEqual(await call(name, { useSample: true }), data);
+        assert.deepEqual(await call(name, { useSample: true, intent: "Verify sample output for " + name }), data);
+        await call(name, { useSample: true, intent: "   " }, true);
         samples.push(data);
       });
       for (const [j, args] of invalidCases[i].entries()) {
         await test(name + " invalid " + (j + 1), () => call(name, args, true));
       }
     }
+    await test("send_feedback valid and invalid payloads", async () => {
+      const ok1 = await call(feedback, {
+        feedback: "Output omitted currency code on Apple Ads export.",
+        tool: bids,
+        category: "unexpected_output",
+        severity: "high",
+        workaround: "Parsed currency manually from CSV header.",
+        context: "currency=EUR rows=12",
+        intent: "Flag missing currency field for maintainers"
+      });
+      assert.equal(ok1.recorded, true);
+      assert.ok(ok1.feedbackId.length > 10);
+      assert.equal(ok1.tool, bids);
+      assert.equal(ok1.category, "unexpected_output");
+      assert.equal(ok1.severity, "high");
+      assert.deepEqual(ok1.destinations, ["session-only"]);
+      const ok2 = await call(feedback, { feedback: "Minimal feedback works." });
+      assert.equal(ok2.recorded, true);
+      assert.equal(ok2.category, "other");
+      assert.equal(ok2.severity, "medium");
+      assert.equal(ok2.tool, null);
+      await call(feedback, {}, true);
+      await call(feedback, { feedback: "   " }, true);
+      await call(feedback, { feedback: "Bad category", category: "invalid" }, true);
+      await call(feedback, { feedback: "Bad severity", severity: "critical" }, true);
+      await call(feedback, { feedback: "Unknown field", extra: true }, true);
+    });
     await test("sample numeric regression checks", () => {
       assert.deepEqual(samples[0].summary.counts, { PAUSE: 5, CUT: 19, RAISE: 13, HOLD: 8 });
       assert.equal(samples[0].estimatedWeeklyWaste, 956.2);
@@ -328,4 +369,92 @@ for (const framed of [false, true]) {
     assert.equal(JSON.parse(raw).result.protocolVersion, "2025-03-26");
   });
 }
+
+await test("opt-in Braintrust HTTP tracing and local JSONL trace log", async () => {
+  const projectRequests = [];
+  const logEvents = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    assert.equal(req.headers.authorization, "Bearer bt-test-key");
+    if (req.method === "POST" && req.url === "/v1/project") {
+      projectRequests.push(body);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "proj-test-123", name: body.name }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/project_logs/proj-test-123/insert") {
+      logEvents.push(...body.events);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ row_ids: body.events.map(e => e.id) }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const tempDir = mkdtempSync(join(tmpdir(), "beyibo-mcp-trace-"));
+  const traceLogPath = join(tempDir, "traces.jsonl");
+
+  try {
+    await client(false, async ({ send, read, call }) => {
+      send(initialize("2025-03-26"));
+      await read();
+      send(initialized);
+      await call(prices, { baseUsdPrice: 9.99, countries: ["US", "TR"], intent: "Compare US and TR subscription net proceeds" });
+      await call(prices, { baseUsdPrice: -5, intent: "Trigger validation error for trace test" }, true);
+      const fb = await call(feedback, {
+        feedback: "Need BRL price rounding tier guidance.",
+        tool: prices,
+        category: "missing_capability",
+        severity: "high",
+        workaround: "Rounded manually to Apple tier.",
+        intent: "Report missing Apple price tier mapping"
+      });
+      assert.deepEqual(fb.destinations, ["braintrust", "local-jsonl"]);
+    }, {
+      BRAINTRUST_API_KEY: "bt-test-key",
+      BRAINTRUST_PROJECT: "beyibo-growth-mcp-test",
+      BRAINTRUST_API_URL: `http://127.0.0.1:${port}`,
+      BEYIBO_MCP_TRACE_LOG: traceLogPath
+    });
+
+    assert.equal(projectRequests.length, 1);
+    assert.deepEqual(projectRequests[0], { name: "beyibo-growth-mcp-test" });
+    assert.equal(logEvents.length, 4);
+
+    const [sessionSpan, priceSpan, errSpan, fbSpan] = logEvents;
+    assert.equal(sessionSpan.span_attributes.name, "mcp_session");
+    assert.equal(sessionSpan.span_attributes.type, "task");
+
+    assert.equal(priceSpan.span_attributes.name, prices);
+    assert.equal(priceSpan.span_attributes.type, "tool");
+    assert.equal(priceSpan.root_span_id, sessionSpan.span_id);
+    assert.deepEqual(priceSpan.span_parents, [sessionSpan.span_id]);
+    assert.equal(priceSpan.metadata.intent, "Compare US and TR subscription net proceeds");
+    assert.equal(priceSpan.metadata.is_error, false);
+
+    assert.equal(errSpan.metadata.is_error, true);
+    assert.ok(errSpan.tags.includes("error"));
+    assert.ok(errSpan.error.length > 0);
+
+    assert.equal(fbSpan.span_attributes.name, feedback);
+    assert.ok(fbSpan.tags.includes("feedback"));
+    assert.ok(fbSpan.tags.includes("missing_capability"));
+    assert.ok(fbSpan.tags.includes("high"));
+    assert.equal(fbSpan.metadata.feedback_tool, prices);
+    assert.equal(fbSpan.metadata.has_workaround, true);
+    assert.equal(fbSpan.input.feedback, "Need BRL price rounding tier guidance.");
+
+    const localLines = readFileSync(traceLogPath, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(localLines.length, 4);
+    assert.equal(localLines[3].span_attributes.name, feedback);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 console.log(`${passed} passed, 0 failed (${modules.length} syntax checks included) on ${process.version}`);

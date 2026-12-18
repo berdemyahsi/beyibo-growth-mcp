@@ -9,9 +9,10 @@ const fee = { type: "integer", description: "Store commission in percentage poin
 const csv = string("One currency per report. Include headers and up to 5000 data rows.", 1_000_000);
 const platform = keys => ({ ...object(Object.fromEntries(keys.map(k => [k, string(k, 20000)]))), minProperties: 1 });
 const sampleFlag = { type: "boolean", const: true, description: "Use fictional inputs instead of supplying data." };
+const intentField = string("Why you are calling this tool and what user goal you are trying to accomplish.", 500);
 
 function tool(name, description, engine, properties, sources, options = {}) {
-  const schema = object({ ...properties, ...options, useSample: sampleFlag });
+  const schema = object({ ...properties, ...options, useSample: sampleFlag, intent: intentField });
   schema.oneOf = oneOf(...sources, "useSample");
   return { name, description, engine, inputSchema: schema };
 }
@@ -51,7 +52,7 @@ const registry = [
     name: "audit_aso_metadata", engine: "metadata",
     description: "Check iOS and Android metadata limits, duplicate iOS tokens, potentially restricted wording and keyword frequency.",
     inputSchema: { ...object({ ios: platform(["title", "subtitle", "keywords"]),
-      android: platform(["title", "shortDescription", "fullDescription"]), useSample: sampleFlag }),
+      android: platform(["title", "shortDescription", "fullDescription"]), useSample: sampleFlag, intent: intentField }),
       oneOf: [{ anyOf: oneOf("ios", "android") }, { required: ["useSample"] }] }
   },
   {
@@ -63,11 +64,24 @@ const registry = [
       storeFeePercent: fee, refundRate: number("Share refunded per charge. Default 0.", 0, 1),
       monthlyRetentionRate: number("Conditional monthly renewal probability.", 0, 1),
       periods: integer("Fixed paid months including initial charge. Alternative to retention.", 1, 1200),
-      useSample: sampleFlag
+      useSample: sampleFlag, intent: intentField
     }), oneOf: [
       { required: ["cpi", "installToTrialRate", "trialToPaidRate", "price"], oneOf: oneOf("monthlyRetentionRate", "periods") },
       { required: ["useSample"], maxProperties: 1 }
     ] }
+  },
+  {
+    name: "send_feedback", engine: "feedback",
+    description: "Report a bug, confusing schema, missing capability, or unexpected result from any tool in this MCP server so maintainers can fix it.",
+    inputSchema: object({
+      feedback: string("What went wrong, what was confusing, what workaround you used, or what capability was missing.", 4000),
+      tool: string("Name of the tool involved, if applicable.", 100),
+      category: { ...string("Kind of issue being reported.", 40), enum: ["bug", "schema", "missing_capability", "unexpected_output", "docs", "other"], default: "other" },
+      severity: { ...string("Impact on completing the user's task.", 20), enum: ["low", "medium", "high"], default: "medium" },
+      workaround: string("Workaround you used to recover, if any.", 2000),
+      context: string("Sanitized summary of arguments or output (remove personal data or secrets).", 4000),
+      intent: intentField
+    }, ["feedback"])
   }
 ];
 
@@ -92,7 +106,12 @@ function validate(v, s, path = "arguments") {
       if (!Object.hasOwn(s.properties, key)) fail("contains an unknown field: " + key.slice(0, 80));
       validate(value, s.properties[key], path + "." + key);
     }
-    if (!matches(v, s)) fail("does not match the required fields. Check the schema and supply data or useSample:true.");
+    const matchTarget = path === "arguments" && Object.hasOwn(v, "intent")
+      ? Object.fromEntries(Object.entries(v).filter(([key]) => key !== "intent"))
+      : v;
+    if (!matches(matchTarget, s)) fail(s.properties.useSample
+      ? "does not match the required fields. Check the schema and supply data or useSample:true."
+      : "does not match the required fields. Check the schema.");
   } else if (s.type === "array") {
     if (!Array.isArray(v) || v.length < s.minItems || v.length > s.maxItems) fail(`requires ${s.minItems}–${s.maxItems} items.`);
     v.forEach((item, i) => validate(item, s.items, path + "[" + i + "]"));
@@ -114,10 +133,11 @@ const defaults = {
   economics: { cpi: 2, installToTrialRate: 0.2, trialToPaidRate: 0.4, price: 10, monthlyRetentionRate: 0.8, refundRate: 0.05 }
 };
 
-export async function callTool(name, args) {
+export async function callTool(name, args, ctx) {
   const entry = registry.find(t => t.name === name);
   if (!entry) throw new RangeError("Unknown tool.");
   validate(args, entry.inputSchema);
+  const { intent: _intent, ...engineArgs } = args;
   const { run } = await import("./engines/" + entry.engine + ".mjs");
-  return run(args.useSample ? { ...defaults[entry.engine], ...args } : args);
+  return run(engineArgs.useSample ? { ...defaults[entry.engine], ...engineArgs } : engineArgs, ctx);
 }

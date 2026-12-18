@@ -1,8 +1,8 @@
 # beyibo-growth-mcp
 
-Seven offline tools for mobile growth teams. Analyze ad spend, compare subscription prices, inspect competitor copy, group complaints, check store listings and model payback.
+Eight offline-first tools for mobile growth teams: seven analytical engines (ad spend, subscription pricing, competitor copy, app reviews, ASO listings, paywall payback) plus `send_feedback` for agent self-reporting.
 
-Node.js 18+ · ESM · MIT · zero package dependencies. The server reads stdin and writes JSON-RPC to stdout. It has no API keys, telemetry, network calls, file uploads or account access. Your MCP client may still send tool inputs and outputs to its model provider. Remove personal data before sharing reviews.
+Node.js 18+ · ESM · MIT · zero package dependencies. The server reads stdin and writes JSON-RPC to stdout. By default it makes zero network calls and has no API keys, telemetry, file uploads or account access. Operators who want an agent-feedback loop can opt in to Braintrust tracing (`BRAINTRUST_API_KEY`) and Braintrust Patterns, or local NDJSON trace logging (`BEYIBO_MCP_TRACE_LOG`). Your MCP client may still send tool inputs and outputs to its model provider. Remove personal data before sharing reviews.
 
 [Beyibo](https://beyibo.com/) · [Free web tools](https://beyibo.com/tools/) · [Growth Studio for Chrome](https://chromewebstore.google.com/detail/beyibo-growth-studio-%E2%80%94-5/efdkigkoeoohpkhnahnbfdcdcdccijcp) · [Glama listing](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp)
 
@@ -10,7 +10,7 @@ Node.js 18+ · ESM · MIT · zero package dependencies. The server reads stdin a
 
 [![beyibo-growth-mcp MCP server](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp/badges/score.svg)](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp)
 
-Browse all 7 tools, inspect the server's quality and security score, or test it directly in your browser with the [Glama MCP Inspector](https://glama.ai/mcp/inspector) on the [beyibo-growth-mcp Glama page](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp).
+Browse all 8 tools, inspect the server's quality and security score, or test it directly in your browser with the [Glama MCP Inspector](https://glama.ai/mcp/inspector) on the [beyibo-growth-mcp Glama page](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp).
 
 ## Run
 
@@ -69,17 +69,39 @@ codex mcp get beyibo-growth
 
 ## Tools
 
-Each tool accepts `{"useSample":true}` on its own. For real inputs, omit `useSample`. The same JSON object is available as text and as `structuredContent`. Invalid tool arguments return `isError: true`. No tool applies changes.
+Every tool accepts an optional `intent` string explaining why the agent is calling it and what user goal it is trying to accomplish. Each analytical tool also accepts `{"useSample":true}` on its own (omit `useSample` for real inputs). The same JSON object is available as text and as `structuredContent`. Invalid tool arguments return `isError: true`. No tool applies changes.
 
 | Tool | Inputs | Returns |
 | --- | --- | --- |
-| `analyze_apple_ads_bids` | `csvText`, optional `targetCpt`, `targetCpa`, `minClicks`, `brandTerms` | Ranked PAUSE, CUT, RAISE and HOLD recommendations, estimated weekly waste, zero-trial bleeders, negatives and Apple UPDATE CSV |
-| `find_search_term_waste` | `csvText`, optional `minSpend`, `brandTerms`, `maxNgrams` | Ranked 1–3 word phrases, exact terms, deduplicated loss and Google Ads Editor negatives CSV |
-| `calculate_ppp_pricing` | `baseUsdPrice`, optional `billingPeriod`, `storeFeePercent`, `arbitrageFloorRatio`, `countries` | Local prices, VAT-adjusted proceeds and CSV for up to 42 markets |
-| `score_ad_wedges` | `ads` with `advertiser`, `copy` and optional `hook`, `cta`, `format`, `daysActive` | Ranked creative angles, hook/CTA/format counts, similar copy groups and a test brief |
-| `cluster_app_reviews` | `reviews` with `rating`, a `body` or `title`, optional `version` and ISO date `date` | 1–2 star themes, severity, quotes, possible release spikes and fix briefs |
-| `audit_aso_metadata` | `ios` with title, subtitle, keywords and/or `android` with title, shortDescription, fullDescription. Partial objects work. | Field lengths, remaining space, iOS word overlap, wording flags and top token density |
-| `calculate_paywall_unit_economics` | `cpi`, `installToTrialRate`, `trialToPaidRate`, `price`, either `monthlyRetentionRate` or `periods`, optional `storeFeePercent` and `refundRate` | D0/D30/D365 net LTV per payer and install, payer CAC, D365 LTV/CAC, payback month and break-even CPI and cost per trial |
+| `analyze_apple_ads_bids` | `csvText`, optional `targetCpt`, `targetCpa`, `minClicks`, `brandTerms`, `intent` | Ranked PAUSE, CUT, RAISE and HOLD recommendations, estimated weekly waste, zero-trial bleeders, negatives and Apple UPDATE CSV |
+| `find_search_term_waste` | `csvText`, optional `minSpend`, `brandTerms`, `maxNgrams`, `intent` | Ranked 1–3 word phrases, exact terms, deduplicated loss and Google Ads Editor negatives CSV |
+| `calculate_ppp_pricing` | `baseUsdPrice`, optional `billingPeriod`, `storeFeePercent`, `arbitrageFloorRatio`, `countries`, `intent` | Local prices, VAT-adjusted proceeds and CSV for up to 42 markets |
+| `score_ad_wedges` | `ads` with `advertiser`, `copy` and optional `hook`, `cta`, `format`, `daysActive`, `intent` | Ranked creative angles, hook/CTA/format counts, similar copy groups and a test brief |
+| `cluster_app_reviews` | `reviews` with `rating`, a `body` or `title`, optional `version` and ISO date `date`, `intent` | 1–2 star themes, severity, quotes, possible release spikes and fix briefs |
+| `audit_aso_metadata` | `ios` with title, subtitle, keywords and/or `android` with title, shortDescription, fullDescription, optional `intent`. Partial objects work. | Field lengths, remaining space, iOS word overlap, wording flags and top token density |
+| `calculate_paywall_unit_economics` | `cpi`, `installToTrialRate`, `trialToPaidRate`, `price`, either `monthlyRetentionRate` or `periods`, optional `storeFeePercent`, `refundRate`, `intent` | D0/D30/D365 net LTV per payer and install, payer CAC, D365 LTV/CAC, payback month and break-even CPI and cost per trial |
+| `send_feedback` | `feedback`, optional `tool`, `category`, `severity`, `workaround`, `context`, `intent` | Structured acknowledgement (`recorded`, `feedbackId`, `destinations`) traced to Braintrust or local JSONL when enabled |
+
+## Optional Braintrust tracing & Patterns
+
+To collect agent `intent` and `send_feedback` reports for Braintrust Patterns without adding any dependencies, pass `BRAINTRUST_API_KEY` in your MCP client `env` block:
+
+```json
+{
+  "mcpServers": {
+    "beyibo-growth": {
+      "command": "npx",
+      "args": ["-y", "github:berdemyahsi/beyibo-growth-mcp"],
+      "env": {
+        "BRAINTRUST_API_KEY": "sk-...",
+        "BRAINTRUST_PROJECT": "beyibo-growth-mcp"
+      }
+    }
+  }
+}
+```
+
+Then enable **Patterns** on the `beyibo-growth-mcp` project in Braintrust to get a feed of actionable fixes from agent tool calls and `send_feedback` reports. Optional env vars: `BRAINTRUST_PROJECT_ID` (skip project lookup), `BRAINTRUST_API_URL` (custom data plane), `BEYIBO_MCP_TRACE_LOG` (append NDJSON spans to a local file offline), `BEYIBO_MCP_TRACE_DEBUG=1` (log transport errors to stderr).
 
 ### Sample arguments
 

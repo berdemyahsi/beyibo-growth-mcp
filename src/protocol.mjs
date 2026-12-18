@@ -1,5 +1,7 @@
+import { createTracer } from "./tracing.mjs";
+
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
-const serverInfo = { name: "beyibo-growth-mcp", version: "1.0.0" };
+const serverInfo = { name: "beyibo-growth-mcp", version: "1.1.0" };
 const error = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 export const parseError = () => error(null, -32700, "Parse error");
 const invalid = () => error(null, -32600, "Invalid Request");
@@ -8,8 +10,10 @@ const toolResult = (data, isError = false) => ({
   content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError
 });
 
-export function session() {
+export function session(env = process.env) {
   let phase = "new";
+  let clientInfo = null;
+  const tracer = createTracer(env);
   async function request(msg, batched = false) {
     if (!isObject(msg) || msg.jsonrpc !== "2.0") return invalid();
     if (!("method" in msg) && ("result" in msg || "error" in msg)) return;
@@ -30,6 +34,7 @@ export function session() {
           !isObject(params.clientInfo) || typeof params.clientInfo.name !== "string" ||
           typeof params.clientInfo.version !== "string") return bad();
       phase = "negotiated";
+      clientInfo = { name: params.clientInfo.name, version: params.clientInfo.version };
       const protocolVersion = params.protocolVersion === "2024-11-05" ? params.protocolVersion : "2025-03-26";
       return ok({ protocolVersion, serverInfo, capabilities: { tools: {}, resources: {}, prompts: {} } });
     }
@@ -42,11 +47,33 @@ export function session() {
       case "prompts/list": return ok({ prompts: (await import("./catalog.mjs")).prompts });
       case "tools/call": {
         const args = params.arguments === undefined ? {} : params.arguments;
+        const intent = isObject(args) && typeof args.intent === "string" ? args.intent : null;
+        const startMs = Date.now();
         try {
           const { callTool } = await import("./tools.mjs");
-          return ok(toolResult(await callTool(params.name, args)));
+          const result = await callTool(params.name, args, {
+            sessionId: tracer.sessionId,
+            destinations: tracer.destinations(),
+            clientInfo
+          });
+          tracer.recordToolCall({
+            tool: params.name, args, intent, result, isError: false,
+            startMs, endMs: Date.now(), clientInfo, serverInfo
+          });
+          return ok(toolResult(result));
         } catch (e) {
-          if (e instanceof RangeError) return ok(toolResult({ error: e.message }, true));
+          if (e instanceof RangeError) {
+            const errPayload = { error: e.message };
+            tracer.recordToolCall({
+              tool: params.name, args, intent, result: errPayload, error: e.message, isError: true,
+              startMs, endMs: Date.now(), clientInfo, serverInfo
+            });
+            return ok(toolResult(errPayload, true));
+          }
+          tracer.recordToolCall({
+            tool: params.name, args, intent, result: null, error: e?.message || String(e), isError: true,
+            startMs, endMs: Date.now(), clientInfo, serverInfo
+          });
           throw e;
         }
       }
@@ -74,7 +101,7 @@ export function session() {
       return error(validId(msg?.id) ? msg.id : null, -32603, "Internal error");
     }
   }
-  return async msg => {
+  const dispatch = async msg => {
     if (!Array.isArray(msg)) return safeRequest(msg, false);
     if (!msg.length) return invalid();
     const results = [];
@@ -84,4 +111,6 @@ export function session() {
     }
     return results.length ? results : undefined;
   };
+  dispatch.flush = tracer.flush;
+  return dispatch;
 }
