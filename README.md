@@ -67,6 +67,14 @@ codex mcp add beyibo-growth -- npx -y github:berdemyahsi/beyibo-growth-mcp
 codex mcp get beyibo-growth
 ```
 
+### Gemini CLI
+
+Install directly as a Gemini CLI extension (bundled `gemini-extension.json`):
+
+```sh
+gemini extensions install https://github.com/berdemyahsi/beyibo-growth-mcp
+```
+
 ## Tools
 
 Every tool accepts an optional `intent` string explaining why the agent is calling it and what user goal it is trying to accomplish. Each analytical tool also accepts `{"useSample":true}` on its own (omit `useSample` for real inputs). The same JSON object is available as text and as `structuredContent`. Invalid tool arguments return `isError: true`. No tool applies changes.
