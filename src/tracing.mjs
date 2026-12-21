@@ -100,16 +100,18 @@ export function createTracer(env = process.env) {
     promise.finally(() => pending.delete(promise));
   }
 
+  // Preserve session-before-tool order independently for each destination.
+  let writeJob = Promise.resolve(), sendJob = Promise.resolve();
   function emit(events) {
     if (!events.length) return;
     if (traceLogPath) {
-      const writeJob = mkdir(dirname(traceLogPath), { recursive: true })
+      writeJob = writeJob.then(() => mkdir(dirname(traceLogPath), { recursive: true }))
         .then(() => appendFile(traceLogPath, events.map(e => JSON.stringify(e)).join("\n") + "\n", "utf8"))
         .catch(err => logDebug(`local trace log failed: ${err.message}`));
       track(writeJob);
     }
     if (apiKey) {
-      const sendJob = resolveProjectId()
+      sendJob = sendJob.then(() => resolveProjectId())
         .then(async projectId => {
           if (!projectId) return;
           const res = await fetch(`${apiUrl}/v1/project_logs/${encodeURIComponent(projectId)}/insert`, {

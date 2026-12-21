@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 export function run(args, ctx = {}) {
   const destinations = Array.isArray(ctx.destinations) && ctx.destinations.length
     ? ctx.destinations
@@ -13,12 +11,12 @@ export function run(args, ctx = {}) {
 
   return {
     recorded: true,
-    feedbackId: randomUUID(),
+    feedbackId: (ctx.uuid ?? globalThis.crypto.randomUUID.bind(globalThis.crypto))(),
     timestamp: new Date().toISOString(),
     tool: args.tool ?? null,
     category: args.category ?? "other",
     severity: args.severity ?? "medium",
     destinations,
-    note
+    note: ctx.note ?? note
   };
 }

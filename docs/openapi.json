@@ -1,0 +1,1302 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Beyibo Growth API",
+    "version": "1.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "description": "Service status",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tools": {
+      "get": {
+        "operationId": "listTools",
+        "description": "Hosted tools",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/exchange": {
+      "post": {
+        "operationId": "exchangeLicense",
+        "description": "Rotate the API key for a Polar license. Save the returned api_key.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "license_key": {
+                    "type": "string",
+                    "writeOnly": true
+                  }
+                },
+                "required": [
+                  "license_key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tools/analyze_apple_ads_bids": {
+      "post": {
+        "operationId": "analyze_apple_ads_bids",
+        "description": "Rank Apple Ads bids, estimate weekly waste and export keyword updates. Include Keyword, Spend and Trials or Installs.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "csvText": {
+                    "type": "string",
+                    "description": "CSV with header and up to 500 data rows.",
+                    "maxLength": 250000,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "targetCpt": {
+                    "type": "number",
+                    "description": "Maximum cost-per-tap bid in report currency.",
+                    "minimum": 0.01,
+                    "maximum": 1000
+                  },
+                  "targetCpa": {
+                    "type": "number",
+                    "description": "Target cost per trial or reported conversion. Default 7.",
+                    "minimum": 0.01,
+                    "maximum": 1000000
+                  },
+                  "minClicks": {
+                    "type": "integer",
+                    "description": "Hold below this many taps, even for pauses.",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "brandTerms": {
+                    "type": "array",
+                    "description": "Whole phrases to protect from changes.",
+                    "items": {
+                      "type": "string",
+                      "description": "Brand",
+                      "maxLength": 100,
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "maxItems": 50,
+                    "minItems": 1
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Use fictional inputs instead of supplying data."
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": [
+                      "csvText"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "free"
+      }
+    },
+    "/v1/tools/find_search_term_waste": {
+      "post": {
+        "operationId": "find_search_term_waste",
+        "description": "Analyze Google Ads Search term, Cost and Conversions columns. Export scoped negatives and count each loss once.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "csvText": {
+                    "type": "string",
+                    "description": "CSV with header and up to 500 data rows.",
+                    "maxLength": 250000,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "minSpend": {
+                    "type": "number",
+                    "description": "Zero-conversion spend threshold. Wrong-intent matches can flag below it. Default 5.",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "brandTerms": {
+                    "type": "array",
+                    "description": "Whole phrases to protect from changes.",
+                    "items": {
+                      "type": "string",
+                      "description": "Brand",
+                      "maxLength": 100,
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "maxItems": 50,
+                    "minItems": 1
+                  },
+                  "maxNgrams": {
+                    "type": "integer",
+                    "description": "Maximum ranked phrases and suggested phrase negatives. Default 20.",
+                    "minimum": 1,
+                    "maximum": 100
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Use fictional inputs instead of supplying data."
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": [
+                      "csvText"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "free"
+      }
+    },
+    "/v1/tools/calculate_ppp_pricing": {
+      "post": {
+        "operationId": "calculate_ppp_pricing",
+        "description": "Model local subscription prices and VAT-exclusive net proceeds for 42 markets using bundled reference rates.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "baseUsdPrice": {
+                    "type": "number",
+                    "description": "US price per billing period, to cents.",
+                    "minimum": 0.01,
+                    "maximum": 100000
+                  },
+                  "billingPeriod": {
+                    "type": "string",
+                    "description": "Period the supplied price covers.",
+                    "enum": [
+                      "weekly",
+                      "monthly",
+                      "annual"
+                    ],
+                    "default": "monthly"
+                  },
+                  "storeFeePercent": {
+                    "type": "integer",
+                    "description": "Store commission in percentage points.",
+                    "enum": [
+                      15,
+                      30
+                    ],
+                    "default": 15
+                  },
+                  "arbitrageFloorRatio": {
+                    "type": "number",
+                    "description": "Minimum local USD equivalent as a fraction of US price.",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.35
+                  },
+                  "countries": {
+                    "type": "array",
+                    "description": "ISO alpha-2 market filter.",
+                    "items": {
+                      "type": "string",
+                      "description": "Country code",
+                      "maxLength": 2,
+                      "minLength": 1,
+                      "pattern": "\\S"
+                    },
+                    "maxItems": 42,
+                    "minItems": 1
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Use fictional inputs instead of supplying data."
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": [
+                      "baseUsdPrice"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "free"
+      }
+    },
+    "/v1/tools/score_ad_wedges": {
+      "post": {
+        "operationId": "score_ad_wedges",
+        "description": "Rank creative angles, count hooks, CTAs and formats, and group similar copy within advertisers. Ad indices start at 1.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ads": {
+                    "type": "array",
+                    "description": "Ads in observation order.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "advertiser": {
+                          "type": "string",
+                          "description": "Brand or advertiser",
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "copy": {
+                          "type": "string",
+                          "description": "Ad body",
+                          "maxLength": 5000,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "hook": {
+                          "type": "string",
+                          "description": "Opening line",
+                          "maxLength": 500,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "cta": {
+                          "type": "string",
+                          "description": "Call to action",
+                          "maxLength": 60,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "format": {
+                          "type": "string",
+                          "description": "Asset format",
+                          "maxLength": 60,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "daysActive": {
+                          "type": "integer",
+                          "description": "Observed active days",
+                          "minimum": 0,
+                          "maximum": 36500
+                        }
+                      },
+                      "required": [
+                        "advertiser",
+                        "copy"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 100,
+                    "minItems": 1
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Use fictional inputs instead of supplying data."
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": [
+                      "ads"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "free"
+      }
+    },
+    "/v1/tools/cluster_app_reviews": {
+      "post": {
+        "operationId": "cluster_app_reviews",
+        "description": "Rank 1–2 star complaint themes with evidence and product fix experiments. Include higher ratings for context.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reviews": {
+                    "type": "array",
+                    "description": "Reviews in one language. Classifier targets English.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "rating": {
+                          "type": "integer",
+                          "description": "Stars",
+                          "minimum": 1,
+                          "maximum": 5
+                        },
+                        "title": {
+                          "type": "string",
+                          "description": "Review title",
+                          "maxLength": 300,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "body": {
+                          "type": "string",
+                          "description": "Review text",
+                          "maxLength": 4000,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "version": {
+                          "type": "string",
+                          "description": "App version",
+                          "maxLength": 40,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "date": {
+                          "type": "string",
+                          "description": "UTC date",
+                          "maxLength": 10,
+                          "minLength": 1,
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                        }
+                      },
+                      "required": [
+                        "rating"
+                      ],
+                      "additionalProperties": false,
+                      "anyOf": [
+                        {
+                          "required": [
+                            "title"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "body"
+                          ]
+                        }
+                      ]
+                    },
+                    "maxItems": 200,
+                    "minItems": 1
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Use fictional inputs instead of supplying data."
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": [
+                      "reviews"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "free"
+      }
+    },
+    "/v1/tools/audit_aso_metadata": {
+      "post": {
+        "operationId": "audit_aso_metadata",
+        "description": "Check iOS and Android metadata limits, duplicate iOS tokens, potentially restricted wording and keyword frequency.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ios": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "description": "title",
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "subtitle": {
+                        "type": "string",
+                        "description": "subtitle",
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "keywords": {
+                        "type": "string",
+                        "description": "keywords",
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
+                    "required": [],
+                    "additionalProperties": false,
+                    "minProperties": 1
+                  },
+                  "android": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "description": "title",
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "shortDescription": {
+                        "type": "string",
+                        "description": "shortDescription",
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      },
+                      "fullDescription": {
+                        "type": "string",
+                        "description": "fullDescription",
+                        "maxLength": 20000,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
+                    "required": [],
+                    "additionalProperties": false,
+                    "minProperties": 1
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Use fictional inputs instead of supplying data."
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "ios"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "android"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "free"
+      }
+    },
+    "/v1/tools/calculate_paywall_unit_economics": {
+      "post": {
+        "operationId": "calculate_paywall_unit_economics",
+        "description": "Model monthly subscription cohorts. All rates are fractions. Return net LTV, payer CAC, payback and D365 cost ceilings.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cpi": {
+                    "type": "number",
+                    "description": "Cost per install.",
+                    "minimum": 0.000001,
+                    "maximum": 1000000
+                  },
+                  "installToTrialRate": {
+                    "type": "number",
+                    "description": "Trials per install.",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "trialToPaidRate": {
+                    "type": "number",
+                    "description": "First charges per trial.",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "price": {
+                    "type": "number",
+                    "description": "Monthly price excluding tax.",
+                    "minimum": 0.01,
+                    "maximum": 1000000
+                  },
+                  "storeFeePercent": {
+                    "type": "integer",
+                    "description": "Store commission in percentage points.",
+                    "enum": [
+                      15,
+                      30
+                    ],
+                    "default": 15
+                  },
+                  "refundRate": {
+                    "type": "number",
+                    "description": "Share refunded per charge. Default 0.",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "monthlyRetentionRate": {
+                    "type": "number",
+                    "description": "Conditional monthly renewal probability.",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "periods": {
+                    "type": "integer",
+                    "description": "Fixed paid months including initial charge. Alternative to retention.",
+                    "minimum": 1,
+                    "maximum": 1200
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Use fictional inputs instead of supplying data."
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": [
+                      "cpi",
+                      "installToTrialRate",
+                      "trialToPaidRate",
+                      "price"
+                    ],
+                    "oneOf": [
+                      {
+                        "required": [
+                          "monthlyRetentionRate"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "periods"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ],
+                    "maxProperties": 2
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "free"
+      }
+    },
+    "/v1/tools/send_feedback": {
+      "post": {
+        "operationId": "send_feedback",
+        "description": "Report a bug, confusing schema, missing capability, or unexpected result from any tool in this MCP server so maintainers can fix it.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "feedback": {
+                    "type": "string",
+                    "description": "What went wrong, what was confusing, what workaround you used, or what capability was missing.",
+                    "maxLength": 4000,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "tool": {
+                    "type": "string",
+                    "description": "Name of the tool involved, if applicable.",
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "category": {
+                    "type": "string",
+                    "description": "Kind of issue being reported.",
+                    "maxLength": 40,
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "enum": [
+                      "bug",
+                      "schema",
+                      "missing_capability",
+                      "unexpected_output",
+                      "docs",
+                      "other"
+                    ],
+                    "default": "other"
+                  },
+                  "severity": {
+                    "type": "string",
+                    "description": "Impact on completing the user's task.",
+                    "maxLength": 20,
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high"
+                    ],
+                    "default": "medium"
+                  },
+                  "workaround": {
+                    "type": "string",
+                    "description": "Workaround you used to recover, if any.",
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "context": {
+                    "type": "string",
+                    "description": "Sanitized summary of arguments or output (remove personal data or secrets).",
+                    "maxLength": 4000,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true
+                  }
+                },
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": [
+                      "feedback"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "free"
+      }
+    },
+    "/v1/tools/generate_review_teardown": {
+      "post": {
+        "operationId": "generate_review_teardown",
+        "description": "Generate a ranked review teardown with evidence, experiments and a Markdown report. Real data requires Bearer auth and Idempotency-Key. Set useSample to true for a free preview.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reviews": {
+                    "type": "array",
+                    "description": "Reviews in one language. Classifier targets English.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "rating": {
+                          "type": "integer",
+                          "description": "Stars",
+                          "minimum": 1,
+                          "maximum": 5
+                        },
+                        "title": {
+                          "type": "string",
+                          "description": "Review title",
+                          "maxLength": 300,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "body": {
+                          "type": "string",
+                          "description": "Review text",
+                          "maxLength": 4000,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "version": {
+                          "type": "string",
+                          "description": "App version",
+                          "maxLength": 40,
+                          "minLength": 1,
+                          "pattern": "\\S"
+                        },
+                        "date": {
+                          "type": "string",
+                          "description": "UTC date",
+                          "maxLength": 10,
+                          "minLength": 1,
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                        }
+                      },
+                      "required": [
+                        "rating"
+                      ],
+                      "additionalProperties": false,
+                      "anyOf": [
+                        {
+                          "required": [
+                            "title"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "body"
+                          ]
+                        }
+                      ]
+                    },
+                    "maxItems": 200,
+                    "minItems": 1
+                  },
+                  "appName": {
+                    "type": "string",
+                    "description": "App name",
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "platform": {
+                    "type": "string",
+                    "description": "Store or platform",
+                    "maxLength": 50,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  },
+                  "useSample": {
+                    "type": "boolean",
+                    "const": true,
+                    "description": "Use fictional inputs instead of supplying data."
+                  },
+                  "intent": {
+                    "type": "string",
+                    "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false,
+                "oneOf": [
+                  {
+                    "required": [
+                      "reviews"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "useSample"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "Active Pro license and credits required"
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-tier": "pro",
+        "security": [
+          {
+            "bearer": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

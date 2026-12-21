@@ -1,0 +1,14 @@
+import assert from "node:assert/strict";
+import { run } from "../src/engines/teardown.mjs";
+const sample = run({ useSample: true });
+assert.deepEqual(sample, run({ useSample: true }));
+assert.ok(sample.qualified && sample.topIssues[0].spike.version);
+assert.ok(sample.markdownReport.includes(sample.fixExperiments[0].metric));
+const reviews = ["It crashes on startup.", "The app crashes every day.", "Bad."].map(body=>({rating:1,body}));
+assert.equal(run({ reviews: reviews.slice(0,2) }).qualified,false);
+const report = run({reviews});
+assert.equal(report.qualified,true);
+assert.equal(report.topIssues[0].share,2/3);
+assert.ok(report.topIssues[0].quotes.every(q=>reviews.some(r=>r.body.includes(q.text))));
+assert.equal(run({reviews: ["Bad.", "Terrible.", "Awful."].map(body=>({rating:1,body}))}).qualified,false);
+console.log("Teardown passed. Thresholds, deterministic evidence, spikes and experiments.");

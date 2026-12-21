@@ -20,7 +20,7 @@ export function run(input) {
       if (value === undefined) continue;
       const length = [...value].length;
       fields[key] = { length, limit, remaining: limit - length, withinLimit: length <= limit };
-      if (key === "keywords") fields[key].utf8Bytes = Buffer.byteLength(value);
+      if (key === "keywords") fields[key].utf8Bytes = new TextEncoder().encode(value).length;
       for (const [reason, pattern] of risks) {
         for (const term of new Set(value.match(pattern) ?? [])) restrictedTerms.push({ field: key, term, reason });
       }

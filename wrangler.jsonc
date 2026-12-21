@@ -1,0 +1,11 @@
+{
+  "name": "beyibo-growth-api",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2025-05-01",
+  "vars": {
+    "PRO_CREDITS": "500"
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "beyibo-growth-usage", "database_id": "REPLACE_WITH_D1_ID" }
+  ]
+}
