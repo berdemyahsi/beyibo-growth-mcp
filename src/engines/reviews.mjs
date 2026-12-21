@@ -1,7 +1,47 @@
 // Adapted from Beyibo Growth Studio / onestar.
+// Design D — Full-Stack Holistic Engine:
+//   1. Sound regex-AST 2-group conjunction Aho-Corasick pattern router (Int32Array
+//      stride-32 automaton, bitwise case-folding, boundary + plural-optional guards,
+//      single-scan fast path for 1-sentence reviews, clause-level wedge scoping).
+//   2. Fast-path review normalization, ISO date parsing, lazy sentence/clause prep.
+//   3. Hoisted dismissal/scoring regexes, O(N) quote dedupe, single-pass experimentFor().
 import { experimentFor } from "./experiments.mjs";
 
 const DAY_MS = 86400000;
+
+// ─────────────────────────────────────────────────────────────
+// Hoisted text & normalization regexes
+// ─────────────────────────────────────────────────────────────
+
+const CR_RE = /\r\n?/g;
+const CTRL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const HAS_CR_OR_CTRL = /[\r\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const NON_ALNUM_RE = /[^a-z0-9]/g;
+const NON_DIGIT_RE = /[^\d]/g;
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
+const ISO_DATE_EXACT_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const EPOCH_RE = /^\d{9,13}$/;
+const HAS_TIME_RE = /[:T]/;
+const LEADING_DIGIT_RE = /^\d/;
+const DIGITS_G_RE = /\d+/g;
+const NUM_RE = /(\d+(?:\.\d+)?)/;
+const STAR_G_RE = /★/g;
+
+// Fast gate for normalizeForMatch — skips 7 regex replace passes on clean text.
+const NORM_NEEDED_RE = /[‘’ʼ`´“”]|\b(?:can\s?not|will\s+not|(?:does|do|did|is|are|was|were|has|have|had|could|would|should)\s+not|cant|wont|isnt|didnt|doesnt|wasnt|couldnt|wouldnt|havent|hasnt|dont)\b|\s{2,}|[\t\n\r\f\v]/i;
+const CURLY_SINGLE_RE = /[‘’ʼ`´]/g;
+const CURLY_DOUBLE_RE = /[“”]/g;
+const CANNOT_RE = /\bcan\s?not\b/gi;
+const WILL_NOT_RE = /\bwill\s+not\b/gi;
+const AUX_NOT_RE = /\b(does|do|did|is|are|was|were|has|have|had|could|would|should)\s+not\b/gi;
+const BARE_CONTR_RE = /\b(cant|wont|isnt|didnt|doesnt|wasnt|couldnt|wouldnt|havent|hasnt|dont)\b/gi;
+const MULTI_WS_RE = /\s+/g;
+
+// Sentence & clause splitters.
+const SENT_BOUNDARIES_RE = /(?:[!?]+|\.+(?![\d.]))[.!?]*["”’]*|\n+|$/g;
+const NL_CONT_RE = /\b(?:of|to|the|my|for|or|with|and|on|at|a|an|from|is|was|were|can’t|won’t|can't|won't|\d+)$/i;
+const HAS_SENT_BREAK_RE = /[!?\n]|\.(?![\d.])/;
+const CLAUSE_SPLIT_RE = /\s*(?:[;:]\s+|,\s+(?=(?:I[’' ]|we |it |the |and |but |now |they ))|\s+[—–-]\s+)\s*/i;
 
 // ─────────────────────────────────────────────────────────────
 // Text helpers
@@ -9,65 +49,106 @@ const DAY_MS = 86400000;
 
 function cleanStr(value, max = 4000) {
   let text = value === null || value === undefined ? "" : String(value);
-  text = text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+  if (HAS_CR_OR_CTRL.test(text)) text = text.replace(CR_RE, "\n").replace(CTRL_RE, "");
   text = text.trim();
   return text.length > max ? text.slice(0, max) : text;
 }
 
+const CANON_CACHE = new Map();
 function canon(key) {
-  return String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const s = String(key);
+  let cached = CANON_CACHE.get(s);
+  if (cached !== undefined) return cached;
+  cached = s.toLowerCase().replace(NON_ALNUM_RE, "");
+  if (CANON_CACHE.size < 1024) CANON_CACHE.set(s, cached);
+  return cached;
 }
 
 function unwrap(value) {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
+  if (value && typeof value === "object") {
+    if (Array.isArray(value)) return unwrap(value[0]);
     if ("label" in value) return value.label;
     if ("text" in value) return value.text;
     if ("value" in value) return value.value;
     return "";
   }
-  if (Array.isArray(value)) return unwrap(value[0]);
   return value;
 }
 
-/** Normalizes a sentence for regex matching: curly quotes, "does not" → "doesn't", "cannot" → "can't". */
 function normalizeForMatch(text) {
-  return String(text)
-    .replace(/[‘’ʼ`´]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/\bcan\s?not\b/gi, "can't")
-    .replace(/\bwill\s+not\b/gi, "won't")
-    .replace(/\b(does|do|did|is|are|was|were|has|have|had|could|would|should)\s+not\b/gi, (_m, word) => `${word}n't`)
-    .replace(/\b(cant|wont|isnt|didnt|doesnt|wasnt|couldnt|wouldnt|havent|hasnt|dont)\b/gi, (s) => s.slice(0, -1) + "'t")
-    .replace(/\s+/g, " ");
+  const str = typeof text === "string" ? text : String(text);
+  if (!NORM_NEEDED_RE.test(str)) return str;
+  return str
+    .replace(CURLY_SINGLE_RE, "'")
+    .replace(CURLY_DOUBLE_RE, '"')
+    .replace(CANNOT_RE, "can't")
+    .replace(WILL_NOT_RE, "won't")
+    .replace(AUX_NOT_RE, (_m, word) => `${word}n't`)
+    .replace(BARE_CONTR_RE, (s) => s.slice(0, -1) + "'t")
+    .replace(MULTI_WS_RE, " ");
+}
+
+function trimSpan(text, from, to) {
+  let a = from, b = to;
+  while (a < b) {
+    const c = text.charCodeAt(a);
+    if (c === 32 || (c >= 9 && c <= 13) || (c >= 160 && /\s/.test(text[a]))) a++;
+    else break;
+  }
+  while (b > a) {
+    const c = text.charCodeAt(b - 1);
+    if (c === 32 || (c >= 9 && c <= 13) || (c >= 160 && /\s/.test(text[b - 1]))) b--;
+    else break;
+  }
+  return [a, b];
+}
+
+function hasSignal(s) {
+  if (s.sig === -1) s.sig = FRICTION.test(s.text) || DETAIL.test(s.text) ? 1 : 0;
+  return s.sig === 1;
 }
 
 function splitSentences(text, title = false) {
+  const len = text.length;
+  if (!HAS_SENT_BREAK_RE.test(text)) {
+    const [a, b] = trimSpan(text, 0, len);
+    if (b - a < 3) return [];
+    const piece = a === 0 && b === len ? text : text.slice(a, b);
+    return [{ text: piece, title, norm: normalizeForMatch(piece), context: [], start: a, sig: -1, clauses: null }];
+  }
   const out = [];
-  // Keep decimal prices and versions (e.g. £49.99, v3.2.1) in one quote.
-  const boundaries = /(?:[!?]+|\.+(?![\d.]))[.!?]*["”’]*|\n+|$/g;
-  let start = 0;
-  for (const m of text.matchAll(boundaries)) {
-    const end = m.index + m[0].length;
-    const piece = text.slice(start, end).trim();
-    if (m[0] === "\n" && /\b(?:of|to|the|my|for|or|with|and|on|at|a|an|from|is|was|were|can’t|won’t|can\x27t|won\x27t|\d+)$/i.test(piece)) continue;
-    if (piece.length >= 3) {
-      const offset = start + text.slice(start, end).indexOf(piece);
-      const s = { text: piece, title, norm: normalizeForMatch(piece), context: [], start: offset };
-      const prior = out.at(-1);
-      if (prior && (piece.length < 45 || prior.text.length < 45) && end - prior.start <= 202) {
-        const pair = text.slice(prior.start, offset + piece.length);
-        if (!pair.includes("\n")) {
-          if (FRICTION.test(piece) || DETAIL.test(piece)) prior.context.push(pair);
-          if (FRICTION.test(prior.text) || DETAIL.test(prior.text)) s.context.push(pair);
+  SENT_BOUNDARIES_RE.lastIndex = 0;
+  let start = 0, m;
+  while ((m = SENT_BOUNDARIES_RE.exec(text)) !== null) {
+    const m0 = m[0];
+    const end = m.index + m0.length;
+    const [a, b] = trimSpan(text, start, end);
+    const pieceLen = b - a;
+    if (m0 === "\n" && pieceLen > 0 && NL_CONT_RE.test(text.slice(a, b))) {
+      if (end === m.index) SENT_BOUNDARIES_RE.lastIndex++;
+      continue;
+    }
+    if (pieceLen >= 3) {
+      const piece = a === 0 && b === len ? text : text.slice(a, b);
+      const s = { text: piece, title, norm: normalizeForMatch(piece), context: [], start: a, sig: -1, clauses: null };
+      if (out.length > 0) {
+        const prior = out[out.length - 1];
+        if ((pieceLen < 45 || prior.text.length < 45) && end - prior.start <= 202) {
+          const pair = text.slice(prior.start, b);
+          if (pair.indexOf("\n") === -1) {
+            if (hasSignal(s)) prior.context.push(pair);
+            if (hasSignal(prior)) s.context.push(pair);
+          }
         }
       }
       out.push(s);
     }
+    if (end === len && m0.length === 0) break;
+    if (m0.length === 0) SENT_BOUNDARIES_RE.lastIndex++;
     start = end;
   }
   return out;
 }
-
 
 function hashString(text) {
   let h = 5381;
@@ -79,12 +160,8 @@ function clamp(n, lo, hi) {
   return Math.min(hi, Math.max(lo, n));
 }
 
-function pct(n) {
-  return `${Math.round(n * 100)}%`;
-}
-
 // ─────────────────────────────────────────────────────────────
-// Review normalization
+// Review normalization (canonical fast path + cached alias path)
 // ─────────────────────────────────────────────────────────────
 
 const KEYS = {
@@ -102,41 +179,78 @@ const KEYS = {
   source: ["source", "store", "platform"]
 };
 
+const CANON_FAST_KEYS = new Set([
+  "id", "rating", "body", "title", "version", "date",
+  "author", "helpful", "country", "appName", "appId", "source"
+]);
+
+function hasOnlyCanonicalKeys(raw) {
+  for (const k in raw) {
+    if (!CANON_FAST_KEYS.has(k) && Object.hasOwn(raw, k)) return false;
+  }
+  return true;
+}
+
 function pick(rawCanon, names) {
-  for (const name of names) {
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
     if (name in rawCanon) {
       const value = unwrap(rawCanon[name]);
-      if (value !== undefined && value !== null && String(value).trim() !== "") return value;
+      if (value !== undefined && value !== null && (typeof value === "string" ? value.trim() !== "" : String(value).trim() !== "")) return value;
     }
   }
   return "";
 }
 
+function nonEmpty(value) {
+  if (value === undefined || value === null) return "";
+  const u = typeof value === "object" ? unwrap(value) : value;
+  if (u === undefined || u === null) return "";
+  if (typeof u === "number") return Number.isNaN(u) ? "" : u;
+  if (typeof u === "string") return u.trim() !== "" ? u : "";
+  return String(u).trim() !== "" ? u : "";
+}
+
 export function parseRating(value) {
   if (typeof value === "number") return Number.isFinite(value) && value >= 0.5 && value <= 5.49 ? Math.round(value) : 0;
-  const text = String(value === null || value === undefined ? "" : value).trim();
+  if (value === null || value === undefined) return 0;
+  const text = String(value).trim();
   if (!text) return 0;
-  const digits = text.match(/(\d+(?:\.\d+)?)/);
+  const digits = NUM_RE.exec(text);
   if (digits) {
     const n = Number(digits[1]);
     return n >= 0.5 && n <= 5.49 ? Math.round(n) : 0;
   }
-  const stars = (text.match(/★/g) || []).length;
+  const stars = text.indexOf("★") === -1 ? 0 : (text.match(STAR_G_RE) || []).length;
   return stars >= 1 && stars <= 5 ? stars : 0;
 }
 
 function parseDate(value) {
   if (value === null || value === undefined || value === "") return 0;
-  if (typeof value === "number" || /^\d{9,13}$/.test(String(value).trim())) {
-    const n = Number(value);
+  if (typeof value === "number") {
+    const time = value < 1e11 ? value * 1000 : value;
+    return Number.isFinite(time) && Math.abs(time) <= 8.64e15 ? time : 0;
+  }
+  const text = String(value).trim();
+  if (!text) return 0;
+  if (text.length === 10 && text.charCodeAt(4) === 45 && text.charCodeAt(7) === 45) {
+    const m = ISO_DATE_EXACT_RE.exec(text);
+    if (m) {
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        const utc = Date.UTC(y, mo - 1, d);
+        if (Number.isFinite(utc)) return utc;
+      }
+    }
+  }
+  if (EPOCH_RE.test(text)) {
+    const n = Number(text);
     const time = n < 1e11 ? n * 1000 : n;
     return Number.isFinite(new Date(time).getTime()) ? time : 0;
   }
-  const text = String(value).trim();
   const t = Date.parse(text);
   if (Number.isNaN(t)) return 0;
-  // Date-only text like "March 3, 2026" parses as local midnight; pin it to UTC midnight so the day never shifts by timezone.
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text) && !/[:T]/.test(text)) {
+  if (!ISO_DATE_EXACT_RE.test(text) && !HAS_TIME_RE.test(text)) {
     const d = new Date(t);
     return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
   }
@@ -146,17 +260,19 @@ function parseDate(value) {
 export function canonicalVersion(value) {
   const text = cleanStr(value, 40);
   if (!text) return "";
-  return /^\d/.test(text) ? `v${text}` : text;
+  return LEADING_DIGIT_RE.test(text) ? `v${text}` : text;
 }
 
 export function compareVersions(a, b) {
-  const pa = (String(a).match(/\d+/g) || []).map(Number);
-  const pb = (String(b).match(/\d+/g) || []).map(Number);
-  if (!pa.length && !pb.length) return String(a).localeCompare(String(b));
-  if (!pa.length) return 1;
-  if (!pb.length) return -1;
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] || 0) - (pb[i] || 0);
+  const sa = String(a), sb = String(b);
+  if (sa === sb) return 0;
+  const ma = sa.match(DIGITS_G_RE), mb = sb.match(DIGITS_G_RE);
+  if (!ma && !mb) return sa.localeCompare(sb);
+  if (!ma) return 1;
+  if (!mb) return -1;
+  const len = ma.length > mb.length ? ma.length : mb.length;
+  for (let i = 0; i < len; i++) {
+    const d = (i < ma.length ? Number(ma[i]) : 0) - (i < mb.length ? Number(mb[i]) : 0);
     if (d !== 0) return d;
   }
   return 0;
@@ -164,60 +280,102 @@ export function compareVersions(a, b) {
 
 const SOURCES = new Set(["apple", "play", "import", "sample"]);
 
-/** Accepts Apple/Play/CSV/JSON style objects. Returns a normalized review or null. */
 export function normalizeReview(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const c = Object.create(null);
-  for (const key of Object.keys(raw)) c[canon(key)] = raw[key];
+  let rawId, rawRating, rawBody, rawTitle, rawVersion, rawDate, rawAuthor, rawHelpful, rawCountry, rawAppName, rawAppId, rawSource;
+  if (hasOnlyCanonicalKeys(raw)) {
+    rawRating = nonEmpty(raw.rating);
+    if (!rawRating) return null;
+    rawBody = nonEmpty(raw.body);
+    rawTitle = nonEmpty(raw.title);
+    rawId = nonEmpty(raw.id);
+    rawVersion = nonEmpty(raw.version);
+    rawDate = nonEmpty(raw.date);
+    rawAuthor = nonEmpty(raw.author);
+    rawHelpful = nonEmpty(raw.helpful);
+    rawCountry = nonEmpty(raw.country);
+    rawAppName = nonEmpty(raw.appName);
+    rawAppId = nonEmpty(raw.appId);
+    rawSource = nonEmpty(raw.source);
+  } else {
+    const c = Object.create(null);
+    const keys = Object.keys(raw);
+    for (let i = 0; i < keys.length; i++) c[canon(keys[i])] = raw[keys[i]];
+    rawRating = pick(c, KEYS.rating);
+    if (!rawRating) return null;
+    rawBody = pick(c, KEYS.body);
+    rawTitle = pick(c, KEYS.title);
+    rawId = pick(c, KEYS.id);
+    rawVersion = pick(c, KEYS.version);
+    rawDate = pick(c, KEYS.date);
+    rawAuthor = pick(c, KEYS.author);
+    rawHelpful = pick(c, KEYS.helpful);
+    rawCountry = pick(c, KEYS.country);
+    rawAppName = pick(c, KEYS.appName);
+    rawAppId = pick(c, KEYS.appId);
+    rawSource = pick(c, KEYS.source);
+  }
 
-  const rating = parseRating(pick(c, KEYS.rating));
+  const rating = parseRating(rawRating);
   if (!rating) return null;
-  const title = cleanStr(pick(c, KEYS.title), 300);
-  let body = cleanStr(pick(c, KEYS.body), 4000);
+  const title = rawTitle === "" ? "" : cleanStr(rawTitle, 300);
+  let body = rawBody === "" ? "" : cleanStr(rawBody, 4000);
   if (!body) body = title;
   if (!body) return null;
 
-  const ts = parseDate(pick(c, KEYS.date));
-  const dateRaw = String(pick(c, KEYS.date));
-  const date = /^\d{4}-\d{2}-\d{2}/.test(dateRaw) ? dateRaw.slice(0, 10) : ts ? new Date(ts).toISOString().slice(0, 10) : "";
-  const helpfulRaw = parseInt(String(pick(c, KEYS.helpful)).replace(/[^\d]/g, ""), 10);
-  const sourceRaw = cleanStr(pick(c, KEYS.source), 20).toLowerCase();
+  const ts = parseDate(rawDate);
+  let date = "";
+  if (rawDate !== "") {
+    const dateRaw = typeof rawDate === "string" ? rawDate : String(rawDate);
+    date = ISO_DATE_PREFIX_RE.test(dateRaw) ? dateRaw.slice(0, 10) : ts ? new Date(ts).toISOString().slice(0, 10) : "";
+  }
+  let helpful = 0;
+  if (typeof rawHelpful === "number") {
+    helpful = Number.isFinite(rawHelpful) && rawHelpful >= 0 ? Math.trunc(rawHelpful) : Math.abs(Math.trunc(rawHelpful)) || 0;
+  } else if (rawHelpful !== "") {
+    const parsed = parseInt(String(rawHelpful).replace(NON_DIGIT_RE, ""), 10);
+    helpful = Number.isFinite(parsed) ? parsed : 0;
+  }
+  const sourceRaw = rawSource === "" ? "" : cleanStr(rawSource, 20).toLowerCase();
   const source = SOURCES.has(sourceRaw) ? sourceRaw : "import";
-  const author = cleanStr(pick(c, KEYS.author), 80);
-  const idRaw = cleanStr(pick(c, KEYS.id), 120);
+  const author = rawAuthor === "" ? "" : cleanStr(rawAuthor, 80);
+  const idRaw = rawId === "" ? "" : cleanStr(rawId, 120);
 
   return {
     id: idRaw || `r_${hashString(`${source}|${author}|${date}|${rating}|${body}`)}`,
     source,
-    appId: cleanStr(pick(c, KEYS.appId), 120),
-    appName: cleanStr(pick(c, KEYS.appName), 120),
-    country: cleanStr(pick(c, KEYS.country), 8).toLowerCase(),
+    appId: rawAppId === "" ? "" : cleanStr(rawAppId, 120),
+    appName: rawAppName === "" ? "" : cleanStr(rawAppName, 120),
+    country: rawCountry === "" ? "" : cleanStr(rawCountry, 8).toLowerCase(),
     author,
     rating,
-    version: canonicalVersion(pick(c, KEYS.version)),
+    version: rawVersion === "" ? "" : canonicalVersion(rawVersion),
     title,
     body,
     date,
     ts,
-    helpful: Number.isFinite(helpfulRaw) ? helpfulRaw : 0
+    helpful
   };
 }
 
 export function dedupeReviews(list) {
-  const seen = new Set();
+  const seenIds = new Set();
+  const seenContent = new Set();
   const out = [];
-  for (const review of list) {
-    if (!review) continue;
-    const keys = [`id:${review.id}`, `c:${review.author}|${review.date}|${review.rating}|${review.body}`];
-    if (keys.some((k) => seen.has(k))) continue;
-    keys.forEach((k) => seen.add(k));
+  for (let i = 0; i < list.length; i++) {
+    const review = list[i];
+    if (!review || seenIds.has(review.id)) continue;
+    const ck = `${review.author}|${review.date}|${review.rating}|${review.body}`;
+    if (seenContent.has(ck)) continue;
+    seenIds.add(review.id);
+    seenContent.add(ck);
     out.push(review);
   }
   return out;
 }
 
 // ─────────────────────────────────────────────────────────────
-// The 16 wedges
+// The 16 wedges (verbatim definitions & patterns)
 // ─────────────────────────────────────────────────────────────
 
 const NEG = String.raw`(?:not|never|no longer|isn't|aren't|wasn't|weren't|doesn't|don't|didn't|won't|wouldn't|can't|couldn't|hasn't|haven't)`;
@@ -670,102 +828,603 @@ export const WEDGES = [
 
 // Scope negation to the actual hit. "No crashes, but it freezes" still reports
 // freezing. Negatives inside "can't cancel" and "doesn't work" ARE the pain.
+
+// ─────────────────────────────────────────────────────────────
+// Sound Regex-AST -> 2-Group Mandatory Literal Anchor Compiler
+// + Flat Int32Array Aho-Corasick Automaton
+// ─────────────────────────────────────────────────────────────
+
+const STOP_WORDS = new Set([
+  "a","an","the","and","or","nor","but","not","no","to","of","in","on","at","by","for","with","from",
+  "as","is","are","was","were","be","been","being","do","does","did","have","has","had","it","its",
+  "my","our","your","you","me","us","we","i","he","she","they","them","their","this","that","these",
+  "those","will","all","any","some","so","up","out","off","new","now","old","too","very","just","more",
+  "even","also","only","still","ever","never","again","every","get","got","go","see","say","set","put",
+  "let","try","run","use","used","one","two","way","how","why","who","what","when","if","after","before",
+  "since","until","back","bad","good","well","much","many","most","like","time","make","makes","made",
+  "take","takes","took","keep","keeps","really","about","into","over","then","than","there","here","same",
+  "such","other"
+]);
+
+const CONTRACTION_STEMS = new Set([
+  "can","cant","won","wont","don","dont","doesn","doesnt","didn","didnt",
+  "isn","isnt","aren","arent","wasn","wasnt","weren","werent",
+  "hasn","hasnt","haven","havent","hadn","hadnt",
+  "couldn","couldnt","wouldn","wouldnt","shouldn","shouldnt"
+]);
+
+// Boundary flags: 1 = left \b, 2 = right \b, 4 = plural-optional right \b (e.g. ads?)
+function termCost(t) {
+  const s = t.s, f = t.f;
+  const bounded = ((f & 1) ? 1 : 0) + ((f & 6) ? 1 : 0);
+  if (CONTRACTION_STEMS.has(s)) return 10000;
+  if (s.length <= 1) return 1000;
+  if (s.length === 2) return STOP_WORDS.has(s) ? 400 : bounded === 2 ? 12 : bounded === 1 ? 45 : 140;
+  if (STOP_WORDS.has(s)) return 80;
+  if (s.length === 3) return bounded === 2 ? 4 : bounded === 1 ? 9 : 20;
+  if (s.length === 4) return bounded >= 1 ? 2.5 : 6;
+  if (s.length === 5) return 1.8;
+  return 1;
+}
+
+function groupCost(g) {
+  let c = 0;
+  for (let i = 0; i < g.length; i++) c += termCost(g[i]);
+  return c;
+}
+
+function groupHasContraction(g) {
+  for (let i = 0; i < g.length; i++) if (CONTRACTION_STEMS.has(g[i].s)) return true;
+  return false;
+}
+
+function dedupeTerms(arr) {
+  const map = new Map();
+  for (let i = 0; i < arr.length; i++) {
+    const t = arr[i];
+    const prev = map.get(t.s);
+    if (!prev) map.set(t.s, { s: t.s, f: t.f });
+    else {
+      let nf = 0;
+      if ((prev.f & 1) && (t.f & 1)) nf |= 1;
+      if ((prev.f & 2) && (t.f & 2)) nf |= 2;
+      else if ((prev.f & 6) && (t.f & 6)) nf |= 4;
+      prev.f = nf;
+    }
+  }
+  const sorted = [...map.values()].sort((a, b) => a.s.length - b.s.length || (a.s < b.s ? -1 : 1));
+  const out = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const cur = sorted[i];
+    let subsumed = false;
+    for (let j = 0; j < out.length; j++) {
+      const prev = out[j];
+      if ((prev.f === 0 && cur.s.includes(prev.s)) || prev.s === cur.s) { subsumed = true; break; }
+    }
+    if (!subsumed) out.push(cur);
+  }
+  return out;
+}
+
+function extractAnchorGroups(source) {
+  let i = 0;
+  const n = source.length;
+  function peekWB(pos = i) { return pos + 1 < n && source[pos] === "\\" && source[pos + 1] === "b"; }
+  function peekOptPlural(pos = i) { return pos + 3 < n && (source[pos] === "s" || source[pos] === "S") && source[pos + 1] === "?" && peekWB(pos + 2); }
+  function flushRun(state, rFlag) {
+    if (state.run.length > 0) {
+      state.cands.push([{ s: state.run, f: (state.runLB ? 1 : 0) | rFlag }]);
+      state.run = "";
+      state.runLB = false;
+    }
+  }
+  function parseAlternation(outerLB, outerRB) {
+    const branches = [parseBranch(outerLB, outerRB)];
+    while (i < n && source[i] === "|") { i++; branches.push(parseBranch(outerLB, outerRB)); }
+    if (branches.length === 1) return branches[0];
+    const picked = [];
+    for (let bi = 0; bi < branches.length; bi++) {
+      const b = branches[bi];
+      if (!b.cands.length) return { run: "", runLB: false, cands: [] };
+      let best = b.cands[0], bestC = groupCost(best);
+      for (let ci = 1; ci < b.cands.length; ci++) {
+        const c = groupCost(b.cands[ci]);
+        if (c < bestC) { bestC = c; best = b.cands[ci]; }
+      }
+      for (let ti = 0; ti < best.length; ti++) picked.push(best[ti]);
+    }
+    const merged = dedupeTerms(picked);
+    return { run: "", runLB: false, cands: merged.length ? [merged] : [] };
+  }
+  function parseAtom(curLB) {
+    const ch = source[i];
+    if (ch === "(") {
+      i++;
+      let zeroWidth = false;
+      if (source[i] === "?") {
+        i++;
+        if (source[i] === ":") i++;
+        else if (source[i] === "=" || source[i] === "!") { i++; zeroWidth = true; }
+        else if (source[i] === "<" && (source[i + 1] === "=" || source[i + 1] === "!")) { i += 2; zeroWidth = true; }
+      }
+      let depth = 1, k = i;
+      while (k < n && depth > 0) {
+        if (source[k] === "\\") { k += 2; continue; }
+        if (source[k] === "[") { k++; if (source[k] === "^") k++; if (source[k] === "]") k++; while (k < n && source[k] !== "]") { if (source[k] === "\\") k++; k++; } k++; continue; }
+        if (source[k] === "(") depth++;
+        else if (source[k] === ")") depth--;
+        k++;
+      }
+      const gRB = !zeroWidth && peekWB(k) ? 2 : !zeroWidth && peekOptPlural(k) ? 4 : 0;
+      const inner = parseAlternation(zeroWidth ? false : curLB, gRB);
+      if (source[i] === ")") i++;
+      if (zeroWidth) return { kind: "break", lb: false };
+      return { kind: "group", cands: inner.cands, lb: false };
+    }
+    if (ch === "[") {
+      i++;
+      if (source[i] === "^") i++;
+      if (source[i] === "]") i++;
+      while (i < n && source[i] !== "]") { if (source[i] === "\\") i++; i++; }
+      if (source[i] === "]") i++;
+      return { kind: "break", lb: false };
+    }
+    if (ch === "\\") {
+      i++;
+      const esc = source[i++];
+      if (esc === "b") return { kind: "break", lb: true };
+      if (esc === "x") { i += 2; return { kind: "break", lb: false }; }
+      if (esc === "u") { i += 4; return { kind: "break", lb: false }; }
+      return { kind: "break", lb: false };
+    }
+    if (ch === "^" || ch === "$" || ch === ".") { i++; return { kind: "break", lb: false }; }
+    i++;
+    const lower = ch.toLowerCase();
+    if (lower >= "a" && lower <= "z") return { kind: "letter", ch: lower, lb: false, isApos: false };
+    return { kind: "break", lb: false, isApos: ch === "'" };
+  }
+  function parseQuantifier() {
+    if (i >= n) return { min: 1, max: 1 };
+    const ch = source[i];
+    if (ch === "?") { i++; if (source[i] === "?") i++; return { min: 0, max: 1 }; }
+    if (ch === "*") { i++; if (source[i] === "?") i++; return { min: 0, max: Infinity }; }
+    if (ch === "+") { i++; if (source[i] === "?") i++; return { min: 1, max: Infinity }; }
+    if (ch === "{") {
+      let j = i + 1, m1 = 0, hasM1 = false;
+      while (j < n && source[j] >= "0" && source[j] <= "9") { m1 = m1 * 10 + (source.charCodeAt(j) - 48); hasM1 = true; j++; }
+      let max = m1;
+      if (hasM1 && source[j] === ",") {
+        j++;
+        if (source[j] === "}") max = Infinity;
+        else { max = 0; while (j < n && source[j] >= "0" && source[j] <= "9") { max = max * 10 + (source.charCodeAt(j) - 48); j++; } }
+      }
+      if (hasM1 && source[j] === "}") { j++; if (source[j] === "?") j++; i = j; return { min: m1, max }; }
+    }
+    return { min: 1, max: 1 };
+  }
+  function parseBranch(outerLB, outerRB) {
+    const state = { run: "", runLB: false, cands: [] };
+    let curLB = outerLB, skipAposTail = false;
+    while (i < n && source[i] !== "|" && source[i] !== ")") {
+      const atom = parseAtom(curLB);
+      const q = parseQuantifier();
+      if (skipAposTail) {
+        skipAposTail = false;
+        if (atom.kind === "letter") { curLB = false; continue; }
+      }
+      if (q.min === 0) { flushRun(state, 0); curLB = false; continue; }
+      if (atom.kind === "letter") {
+        if (state.run.length === 0) state.runLB = curLB;
+        state.run += atom.ch;
+        if (q.max > 1) flushRun(state, 0);
+        else if (peekWB()) flushRun(state, 2);
+        else if (peekOptPlural()) flushRun(state, 4);
+        curLB = false;
+      } else {
+        flushRun(state, 0);
+        if (atom.kind === "group" && atom.cands.length) {
+          for (let ci = 0; ci < atom.cands.length; ci++) state.cands.push(atom.cands[ci]);
+        }
+        skipAposTail = Boolean(atom.isApos && q.min === 1 && q.max === 1);
+        curLB = atom.lb && q.min === 1 && q.max === 1;
+      }
+    }
+    flushRun(state, outerRB);
+    return state;
+  }
+  return parseAlternation(false, 0).cands;
+}
+
+const WEDGE_COUNT = WEDGES.length;
+const WEDGE_INDEX = new Map();
+const WEDGE_NAME_BY_ID = new Map();
+const ALL_PATTERNS = [];
+const PAT_WEDGE_IDX = [];
+const PAT_WEDGE_BIT = [];
+const PAT_NEED_MASK = [];
+const REVIEW_ALWAYS_PATS = [];
+let REVIEW_ALWAYS_MASK = 0;
+
+const trieNext = [new Int32Array(26).fill(-1)];
+const trieOut = [[]];
+
+function insertAnchor(str, patIdx, bit, flags) {
+  let state = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i) - 97;
+    let nx = trieNext[state][ch];
+    if (nx === -1) {
+      nx = trieNext.length;
+      trieNext[state][ch] = nx;
+      trieNext.push(new Int32Array(26).fill(-1));
+      trieOut.push([]);
+    }
+    state = nx;
+  }
+  trieOut[state].push({ patIdx, bit, len: str.length, flags });
+}
+
+for (let wi = 0; wi < WEDGE_COUNT; wi++) {
+  const w = WEDGES[wi];
+  WEDGE_INDEX.set(w.id, wi);
+  WEDGE_NAME_BY_ID.set(w.id, w.name);
+  const wBit = 1 << wi;
+  for (let pi = 0; pi < w.patterns.length; pi++) {
+    const pattern = w.patterns[pi];
+    const patIdx = ALL_PATTERNS.length;
+    ALL_PATTERNS.push(pattern);
+    PAT_WEDGE_IDX.push(wi);
+    PAT_WEDGE_BIT.push(wBit);
+
+    const cands = extractAnchorGroups(pattern.source).filter((g) => !(g.length === 1 && g[0].s.length === 1));
+    if (!cands.length) {
+      PAT_NEED_MASK.push(0);
+      REVIEW_ALWAYS_PATS.push(patIdx);
+      REVIEW_ALWAYS_MASK |= wBit;
+      continue;
+    }
+    cands.sort((a, b) => groupCost(a) - groupCost(b));
+    const g0 = cands[0];
+    if (groupHasContraction(g0)) {
+      REVIEW_ALWAYS_PATS.push(patIdx);
+      REVIEW_ALWAYS_MASK |= wBit;
+    }
+    for (let ti = 0; ti < g0.length; ti++) insertAnchor(g0[ti].s, patIdx, 1, g0[ti].f);
+    let need = 1;
+    if (cands.length >= 2) {
+      const g1 = cands[1];
+      if (groupCost(g1) < 500 && !groupHasContraction(g1)) {
+        let same = g0.length === g1.length;
+        if (same) {
+          for (let k = 0; k < g0.length; k++) if (g0[k].s !== g1[k].s) { same = false; break; }
+        }
+        if (!same) {
+          for (let ti = 0; ti < g1.length; ti++) insertAnchor(g1[ti].s, patIdx, 2, g1[ti].f);
+          need = 3;
+        }
+      }
+    }
+    PAT_NEED_MASK.push(need);
+  }
+}
+
+const NUM_PATTERNS = ALL_PATTERNS.length;
+const NUM_STATES = trieNext.length;
+const acNext = new Int32Array(NUM_STATES << 5);
+const acFail = new Int32Array(NUM_STATES);
+const acOutStart = new Int32Array(NUM_STATES);
+const acOutLen = new Int32Array(NUM_STATES);
+
+const bfsQueue = new Int32Array(NUM_STATES);
+let qHead = 0, qTail = 0;
+for (let c = 0; c < 26; c++) {
+  const nx = trieNext[0][c];
+  if (nx !== -1) { acNext[c] = nx; acFail[nx] = 0; bfsQueue[qTail++] = nx; }
+}
+while (qHead < qTail) {
+  const s = bfsQueue[qHead++], sBase = s << 5;
+  const f = acFail[s], fBase = f << 5;
+  const fOut = trieOut[f];
+  if (fOut.length) {
+    const sOut = trieOut[s];
+    for (let k = 0; k < fOut.length; k++) sOut.push(fOut[k]);
+  }
+  const row = trieNext[s];
+  for (let c = 0; c < 26; c++) {
+    const nx = row[c];
+    if (nx !== -1) { acNext[sBase | c] = nx; acFail[nx] = acNext[fBase | c]; bfsQueue[qTail++] = nx; }
+    else acNext[sBase | c] = acNext[fBase | c];
+  }
+}
+
+let totalOut = 0;
+for (let s = 0; s < NUM_STATES; s++) totalOut += trieOut[s].length;
+const acOutPat = new Int32Array(totalOut);
+const acOutBit = new Uint8Array(totalOut);
+const acOutLenStr = new Uint8Array(totalOut);
+const acOutFlags = new Uint8Array(totalOut);
+const acOutWBit = new Int32Array(totalOut);
+let outCursor = 0;
+for (let s = 0; s < NUM_STATES; s++) {
+  const list = trieOut[s];
+  acOutStart[s] = outCursor;
+  acOutLen[s] = list.length;
+  for (let k = 0; k < list.length; k++) {
+    const e = list[k];
+    acOutPat[outCursor] = e.patIdx;
+    acOutBit[outCursor] = e.bit;
+    acOutLenStr[outCursor] = e.len;
+    acOutFlags[outCursor] = e.flags;
+    acOutWBit[outCursor] = PAT_WEDGE_BIT[e.patIdx];
+    outCursor++;
+  }
+}
+
+const PAT_WEDGE_IDX_ARR = Int32Array.from(PAT_WEDGE_IDX);
+const PAT_WEDGE_BIT_ARR = Int32Array.from(PAT_WEDGE_BIT);
+const PAT_NEED_ARR = Uint8Array.from(PAT_NEED_MASK);
+const ALWAYS_PATS_ARR = Int32Array.from(REVIEW_ALWAYS_PATS);
+
+// Reusable scratch buffers (zero allocations per scan).
+let curStamp = 0;
+const patStamp = new Int32Array(NUM_PATTERNS);
+const patState = new Uint8Array(NUM_PATTERNS);
+const hitPats = new Int32Array(NUM_PATTERNS);
+const bestScoreArr = new Int32Array(WEDGE_COUNT);
+const bestPhraseArr = new Array(WEDGE_COUNT);
+
+function nextStamp() {
+  curStamp = (curStamp + 1) | 0;
+  if (curStamp === 0) { patStamp.fill(0); curStamp = 1; }
+  return curStamp;
+}
+
+function isWordCode(c) {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95;
+}
+
+function acScanPats(text, allowedMask) {
+  const stamp = nextStamp();
+  const len = text.length;
+  let state = 0;
+  let hitCount = 0;
+  if (ALWAYS_PATS_ARR.length !== 0) {
+    for (let k = 0; k < ALWAYS_PATS_ARR.length; k++) {
+      const p = ALWAYS_PATS_ARR[k];
+      if ((PAT_WEDGE_BIT_ARR[p] & allowedMask) !== 0) {
+        hitPats[hitCount++] = p;
+        patStamp[p] = stamp;
+        patState[p] = PAT_NEED_ARR[p];
+      }
+    }
+  }
+  for (let i = 0; i < len; i++) {
+    const ch = (text.charCodeAt(i) | 32) - 97;
+    if (ch >= 0 && ch < 26) {
+      state = acNext[(state << 5) | ch];
+      const oLen = acOutLen[state];
+      if (oLen !== 0) {
+        const oStart = acOutStart[state];
+        const oEnd = oStart + oLen;
+        for (let k = oStart; k < oEnd; k++) {
+          const wb = acOutWBit[k];
+          if ((wb & allowedMask) === 0) continue;
+          const flags = acOutFlags[k];
+          if (flags !== 0) {
+            if ((flags & 1) !== 0) {
+              const prevIdx = i - acOutLenStr[k];
+              if (prevIdx >= 0 && isWordCode(text.charCodeAt(prevIdx))) continue;
+            }
+            if ((flags & 2) !== 0) {
+              const nextIdx = i + 1;
+              if (nextIdx < len && isWordCode(text.charCodeAt(nextIdx))) continue;
+            } else if ((flags & 4) !== 0) {
+              const nextIdx = i + 1;
+              if (nextIdx < len) {
+                const nc = text.charCodeAt(nextIdx);
+                if (isWordCode(nc) && ((nc !== 115 && nc !== 83) || (nextIdx + 1 < len && isWordCode(text.charCodeAt(nextIdx + 1))))) continue;
+              }
+            }
+          }
+          const p = acOutPat[k];
+          const bit = acOutBit[k];
+          let st;
+          if (patStamp[p] !== stamp) {
+            patStamp[p] = stamp;
+            st = bit;
+            patState[p] = st;
+          } else {
+            st = patState[p];
+            if ((st & bit) !== 0) continue;
+            st |= bit;
+            patState[p] = st;
+          }
+          if (st === PAT_NEED_ARR[p]) hitPats[hitCount++] = p;
+        }
+      }
+    } else {
+      state = 0;
+    }
+  }
+  return hitCount;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Hoisted dismissal regexes (exact parity with original rules)
+// ─────────────────────────────────────────────────────────────
+
 const DENIED = /\b(?:without|no|zero|never|not|hardly|[a-z]+n't|free of|fixed|fixes|fixing|resolved|solved|removed|stopped|gone are|no issues? with|no problems? with)\s+(?:(?:a|an|the|my|any|more|longer|once|ever|even|been|having|had|have|getting|really|constantly|too|many|forced|single|such|keep)\s+){0,4}$/i;
 const RESOLVED = /^(?:[-\s]free\b|\s+(?:has |have |is |are |was |were |now |been |finally |all )*(?:fixed|resolved|gone|solved|stopped|no longer (?:happens?|occurs?))\b)/i;
 const DENIED_INSIDE = /\b(?:never|no longer|not|[a-z]+n't)\s+(?:(?:been|really|ever|very|even|that|so|too|actually|still|a)\s+){0,3}(?:charg\w*|bill\w*|debit\w*|renew\w*|drain\w*|crash\w*|slow|freez\w*|incorrect|inaccurate|wrong|misleading|bad|generic|expensive|confusing|unresponsive|messed up|jacked up|broken|breaks?|broke|ruin\w*|terrible|awful|horrible|clutter\w*|problems?|issues?|buggy|glitch\w*|lost|worse|removed)\b/i;
 
+const D_NO_ISSUES_WITH = /\b(?:no|never had|haven't had|had no|don't have) (?:an? |any )?(?:issues?|problems?|trouble) with (?:the |this |my )?(?:app |phone |timer |game )?$/i;
+const D_DONT_THINK = /\b(?:don't|didn't|never) (?:think|find|feel) (?:that )?(?:the |this |it is )?$/i;
+const D_COORD_NEG = /\b(?:no|never|without|not|zero|fixed|removed|resolved|[a-z]+n't)\s+(?:more |any |the )?(?:crash\w*|freez\w*|glitch\w*|bugs?|ads?|paywalls?|lag\w*|cluttered|confus\w*)\s+(?:or|and|nor)\s+$/i;
+const D_NO_RESP = /\bno response\b/i;
+const D_RESP_CONTACT = /\b(?:emails?|tickets?|support(?! (?:button|menu|tab|link|icon))|customer service|contacted|messaged|sent (?:a|them)|help desk|from (?:them|the team))\b/i;
+const D_RESP_CONTROL = /\b(?:buttons?|menu|icons?|taps?|tapped|tapping|click\w*|press(?:ing|ed)?|touch(?:ing|ed)?)\b/i;
+
+const D_PW_NOBODY = /\b(?:nobody|no one|nothing) (?:is |was )?$/i;
+const D_PW_FORC = /^forc/i;
+const D_ONB_LESS_CLUTTER = /\b(?:reduces?|fixes|removes?|clears?|less|without|no more) (?:the )?clutter\b/i;
+const D_ONB_FEATURES_END = /features$/i;
+const D_ONB_FEATURES_AFTER = /^\s+(?:to choose from|i love|to try|for free)\b/i;
+const D_ONB_FEATURES_BEFORE = /\b(?:taking away|removing|removed|lost|took away)\s+$/i;
+const D_ONB_CTRL_AFTER = /\b(?:visible|taps?|tapped|click\w*|press\w*|unresponsive)\b/i;
+const D_ONB_OVERWHELM = /^overwhelming$/i;
+const D_ONB_OVERWHELM_BEFORE = /\b(?:ads?|advertising|notifications?|subscription|price|fees?|charges?)\s+(?:(?:are|was|is|were|can be|really|too|so|quite) )*$/i;
+const D_ONB_CONFUS = /^confus/i;
+const D_ONB_CONFUS_BEFORE = /\b(?:predictions?|horoscopes?|readings?|answers?)\b/i;
+const D_CTRL_FIXED_AFTER = /^,?\s+(?:but |and )?(?:now )?(?:that |it )?(?:is |was |has been )?(?:now )?(?:fixed|resolved|working|works)\b/i;
+
+const D_REG_USE_END = /\buse (?:\w+ ){0,3}(?:function|feature|button|shortcut|scanner|tracker)$/i;
+const D_REG_USE_AFTER = /^\s+(?:for free|unless|without (?:a |my |the )?(?:subscr\w*|plan|pay\w*|premium))\b/i;
+const D_REG_DOESNT_WORK = /^(?:(?:doesn't|won't|didn't) (?:even )?work|stopped working)$/i;
+const D_REG_SUB_BEFORE = /\b(?:membership|family plan|subscription|paid plan)\s+(?:still |just )?$/i;
+const D_REG_TIER_AFTER = /^\s+as (?:a |the )?(?:free |paid )?(?:tier|plan|offering|business model)\b/i;
+const D_REG_UPD_FIXED = /\b(?:update|patch|upgrade|release)\w*\s+(?:has |finally )?(?:fixed|resolved|solved|corrected)\b/i;
+const D_REG_FIXED_BEFORE = /\b(?:fixed|resolved|solved|corrected)\s+(?:an? |the )?(?:terrible |annoying |major |serious )?$/i;
+const D_REG_CANT_ANY = /\b(?:can't|couldn't) (?:even )?(?:log|save|use|do) anything$/i;
+const D_REG_WITHOUT_ADS = /^\s+without\b.*\b(?:ads?|subscription|paying|premium)\b/i;
+
+const D_SUP_SOCIAL_AFTER = /\b(?:invitation|dating|match|friends?|followers?|family|birthday|wedding)\b/i;
+const D_SUP_NORM_CTX = /\b(?:support|ticket|service|help ?desk)\b/i;
+
+const D_BIL_EXPECTED = /^(?:\s+(?:me|us|my card))?\s+(?:exactly (?:what|as)|the (?:right|correct|agreed) amount|as (?:expected|agreed|promised))\b/i;
+const D_BIL_RENEW = /renew/i;
+const D_BIL_RENEW_BEFORE = /\b(?:turned? off|cancel(?:led|ing|ling|ed)?|disabled|chose|enabled|opted (?:in|out) (?:of|to)|supports?)\s+$/i;
+const D_BIL_RENEW_AFTER = /\b(?:turn (?:it|them) off|as expected|works? (?:fine|well|great))\b/i;
+
+const D_NOTIF_WIDGET = /^widgets?\b/i;
+const D_NOTIF_HOMESCREEN = /\bon my home screen and not\b/i;
+
+const D_PRICE_ENERGY = /\benergy\b/i;
+const D_PRICE_GYM = /\b(?:gym|exercise|workouts?|running|physical|jog|yoga|cycling|eating|miles?)\b/i;
+const D_PRICE_LIMIT = /\b(?:refill|pay|hearts?|lessons?|limit|ads?)\b/i;
+
+const D_PRIV_CREEPY = /^(?:creepy|creepily|sketchy|shady|invasive)$/i;
+const D_PRIV_CTX = /\b(?:tracking|data|permission\w*|privacy|location|mic|listen\w*|camera|contacts|personal|access|spy\w*)\b/i;
+const D_PRIV_OPTIN = /\b(?:opted in to|agreed to|i chose to|i allowed|i granted|explained why they need)\s+$/i;
+const D_PRIV_TRACK = /\b(?:tracks?|records?|monitors?) (?:my|our|your) activity\b/i;
+const D_PRIV_CONSENT = /\b(?:permission|consent|without|creepy|invasive|unwanted|unnecessary)\b/i;
+
+const D_AI_SUPPORT_TALK = /(?:only (?:talk|speak) to|customer service|customer support)\b/i;
+const D_AI_USELESS = /(?:useless|terrible|awful) ai/i;
+const D_AI_SUPPORT_CTX = /\b(?:support|customer service|email|refund|ticket|contacted|reply|respond)\b/i;
+const D_AI_ANS_RESP = /\b(?:answer|response)\b/i;
+
+const D_ADS_STOPPED = /\b(?:stopped showing|disabled|removed|turned off)(?:\s+\w+){0,2}\s+$/i;
+
+const D_CRASH_STREAK = /\bstreak\s+$/i;
+const D_CRASH_FREEZ = /^freez\w*$/i;
+const D_CRASH_FREEZ_AFTER = /^\s+(?:the|your|my|a|some|dough|food|meals|soup|fruit|credit|account)\b/i;
+const D_CRASH_SUP_BEFORE = /\b(?:support|customer service|team|developer)\s+(?:is |was |has been )?$/i;
+const D_CRASH_UNRESP = /^unresponsive$/i;
+
+const D_LOG_AGAIN = /^(?:logged|signed) in again$/i;
+const D_LOG_AGAIN_BEFORE = /\b(?:had to|forced|made me|keeps?|asks?|every time)\b/i;
+const D_LOG_STREAK_HIT = /^(?:broke|ended|reset|ruined)\b/i;
+const D_LOG_STREAK_END = /streak$/i;
+const D_LOG_VOL_BEFORE = /\b(?:i|we|you|voluntarily|intentionally|manually)\s+$/i;
+const D_LOG_OUT = /^(?:signed|logged) me out$/i;
+const D_LOG_OUT_PERSON = /\b(?:teacher|parent|coach|manager)\s+$/i;
+const D_LOG_OUT_AFTER = /^\s+(?:as (?:expected|requested)|on purpose|at my request)\b/i;
+const D_LOG_PAY_AGAIN = /\b(?:payment|price|pay|subscription)\b.*\bagain$/i;
+const D_LOG_LOSE = /^(?:lose|losing|lost)\b/i;
+const D_LOG_IF_BEFORE = /\b(?:if|until|unless|in case|worried|afraid|don't want to|scared|might|could)(?: (?:i|we|you|they|i'll|i'd|you'll|i'm|to|ever|accidentally)){0,2} $/i;
+const D_LOG_DEL_ACC = /^deleted (?:my |the )?account\b/i;
+const D_LOG_DEL_AGENT = /\b(?:app|they|it|service|team|support|automatically|randomly|someone|system|without)\b/i;
+const D_LOG_DEL_I_BEFORE = /\b(?:since|but|then|i)\s+$/i;
+const D_LOG_USER_DEL_BEFORE = /\b(?:i|we|i've|we've|i have|we have|manually|intentionally|to)\s+(?:just |already )?$/i;
+const D_LOG_USER_DEL_HIT = /^(?:deleted|erased|wiped)\b/i;
+const D_LOG_FOOD = /\blog in\s+(?:food|meals?|calories|entries|steps|water|workouts?)\b/i;
+
+const D_PERF_SLOW_DOWN = /^slow down$/i;
+const D_PERF_SLOW_AFTER = /^(?:\s+(?:the|my|a|your))?\s+(?:narrat\w*|voice|audio|speech|video|playback|music|pace|reading|speed)\b/i;
+
 function dismissed(norm, match, id) {
   const hit = match[0];
-  const before = norm.slice(Math.max(0, match.index - 65), match.index);
-  const after = norm.slice(match.index + hit.length, match.index + hit.length + 65);
+  const idx = match.index;
+  const before = norm.slice(idx > 65 ? idx - 65 : 0, idx);
+  const after = norm.slice(idx + hit.length, idx + hit.length + 65);
   if (DENIED.test(before) || RESOLVED.test(after) || DENIED_INSIDE.test(hit)) return true;
-  if (/\b(?:no|never had|haven't had|had no|don't have) (?:an? |any )?(?:issues?|problems?|trouble) with (?:the |this |my )?(?:app |phone |timer |game )?$/i.test(before)) return true;
-  if (/\b(?:don\x27t|didn\x27t|never) (?:think|find|feel) (?:that )?(?:the |this |it is )?$/i.test(before)) return true;
-  if (id === "paywall" && /\b(?:nobody|no one|nothing) (?:is |was )?$/i.test(before) && /^forc/i.test(hit)) return true;
-  // “No response” from a button is different from a pending reply to a ticket.
-  if ((id === "regression" || id === "support") && /\bno response\b/i.test(hit)) {
-    const local = before + hit + after;
-    const contact = /\b(?:emails?|tickets?|support(?! (?:button|menu|tab|link|icon))|customer service|contacted|messaged|sent (?:a|them)|help desk|from (?:them|the team))\b/i.test(local);
-    const control = /\b(?:buttons?|menu|icons?|taps?|tapped|tapping|click\w*|press(?:ing|ed)?|touch(?:ing|ed)?)\b/i.test(local);
-    if ((id === "regression" && contact) || (id === "support" && control && !contact)) return true;
-  }
-  if (id === "onboarding" && /\b(?:reduces?|fixes|removes?|clears?|less|without|no more) (?:the )?clutter\b/i.test(hit)) return true;
-  if (id === "regression") {
-    if (/\buse (?:\w+ ){0,3}(?:function|feature|button|shortcut|scanner|tracker)$/i.test(hit) &&
-        /^\s+(?:for free|unless|without (?:a |my |the )?(?:subscr\w*|plan|pay\w*|premium))\b/i.test(after)) return true;
-    // A failed receipt or a complaint about the free tier is a different test.
-    if (/^(?:(?:doesn't|won't|didn't) (?:even )?work|stopped working)$/i.test(hit) &&
-        (/\b(?:membership|family plan|subscription|paid plan)\s+(?:still |just )?$/i.test(before) ||
-        /^\s+as (?:a |the )?(?:free |paid )?(?:tier|plan|offering|business model)\b/i.test(after))) return true;
-    if (/\b(?:update|patch|upgrade|release)\w*\s+(?:has |finally )?(?:fixed|resolved|solved|corrected)\b/i.test(hit)) return true;
-    if (/\b(?:fixed|resolved|solved|corrected)\s+(?:an? |the )?(?:terrible |annoying |major |serious )?$/i.test(before)) return true;
-    if (/\b(?:can't|couldn't) (?:even )?(?:log|save|use|do) anything$/i.test(hit) && /^\s+without\b.*\b(?:ads?|subscription|paying|premium)\b/i.test(after)) return true;
-  }
-  if (id === "support" && /\b(?:invitation|dating|match|friends?|followers?|family|birthday|wedding)\b/i.test(after)
-      && !/\b(?:support|ticket|service|help ?desk)\b/i.test(norm)) return true;
-  if (id === "onboarding" && /features$/i.test(hit) && /^\s+(?:to choose from|i love|to try|for free)\b/i.test(after)) return true;
-  if (id === "login" && /^(?:logged|signed) in again$/i.test(hit) && !/\b(?:had to|forced|made me|keeps?|asks?|every time)\b/i.test(before)) return true;
+  if (D_NO_ISSUES_WITH.test(before) || D_DONT_THINK.test(before)) return true;
 
-  // A coordinated list can share one negation. Do not cross a contrast or sentence.
-  if (/\b(?:no|never|without|not|zero|fixed|removed|resolved|[a-z]+n't)\s+(?:more |any |the )?(?:crash\w*|freez\w*|glitch\w*|bugs?|ads?|paywalls?|lag\w*|cluttered|confus\w*)\s+(?:or|and|nor)\s+$/i.test(before)) return true;
-  if (id === "billing") {
-    if (/^(?:\s+(?:me|us|my card))?\s+(?:exactly (?:what|as)|the (?:right|correct|agreed) amount|as (?:expected|agreed|promised))\b/i.test(after)) return true;
-    if (/renew/i.test(hit) && (/\b(?:turned? off|cancel(?:led|ing|ling|ed)?|disabled|chose|enabled|opted (?:in|out) (?:of|to)|supports?)\s+$/i.test(before) ||
-        /\b(?:turn (?:it|them) off|as expected|works? (?:fine|well|great))\b/i.test(after))) return true;
+  switch (id) {
+    case "paywall":
+      if (D_PW_NOBODY.test(before) && D_PW_FORC.test(hit)) return true;
+      break;
+    case "regression":
+      if (D_NO_RESP.test(hit) && D_RESP_CONTACT.test(before + hit + after)) return true;
+      if (D_REG_USE_END.test(hit) && D_REG_USE_AFTER.test(after)) return true;
+      if (D_REG_DOESNT_WORK.test(hit) && (D_REG_SUB_BEFORE.test(before) || D_REG_TIER_AFTER.test(after))) return true;
+      if (D_REG_UPD_FIXED.test(hit) || D_REG_FIXED_BEFORE.test(before)) return true;
+      if (D_REG_CANT_ANY.test(hit) && D_REG_WITHOUT_ADS.test(after)) return true;
+      if (CONTROL_HIT.test(hit) && (DEVICE_BEFORE.test(hit.replace(RESPONSE_END, "")) || D_CTRL_FIXED_AFTER.test(after))) return true;
+      break;
+    case "support":
+      if (D_NO_RESP.test(hit)) {
+        const local = before + hit + after;
+        if (D_RESP_CONTROL.test(local) && !D_RESP_CONTACT.test(local)) return true;
+      }
+      if (D_SUP_SOCIAL_AFTER.test(after) && !D_SUP_NORM_CTX.test(norm)) return true;
+      break;
+    case "onboarding":
+      if (D_ONB_LESS_CLUTTER.test(hit)) return true;
+      if (D_ONB_FEATURES_END.test(hit) && (D_ONB_FEATURES_AFTER.test(after) || D_ONB_FEATURES_BEFORE.test(before))) return true;
+      if (CONTROL_HIT.test(hit)) {
+        if (DEVICE_BEFORE.test(hit.replace(RESPONSE_END, "")) || D_CTRL_FIXED_AFTER.test(after) || !D_ONB_CTRL_AFTER.test(hit + after)) return true;
+      }
+      if (D_ONB_OVERWHELM.test(hit) && D_ONB_OVERWHELM_BEFORE.test(before)) return true;
+      if (D_ONB_CONFUS.test(hit) && D_ONB_CONFUS_BEFORE.test(before)) return true;
+      break;
+    case "login":
+      if (D_LOG_AGAIN.test(hit) && !D_LOG_AGAIN_BEFORE.test(before)) return true;
+      if (D_LOG_STREAK_HIT.test(hit) && D_LOG_STREAK_END.test(hit) && D_LOG_VOL_BEFORE.test(before)) return true;
+      if (D_LOG_OUT.test(hit) && (D_LOG_OUT_PERSON.test(before) || D_LOG_OUT_AFTER.test(after))) return true;
+      if (D_LOG_PAY_AGAIN.test(hit)) return true;
+      if (D_LOG_LOSE.test(hit) && D_LOG_IF_BEFORE.test(before)) return true;
+      if (D_LOG_DEL_ACC.test(hit) && (!D_LOG_DEL_AGENT.test(before + after) || D_LOG_DEL_I_BEFORE.test(before))) return true;
+      if (D_LOG_USER_DEL_BEFORE.test(before) && D_LOG_USER_DEL_HIT.test(hit)) return true;
+      if (D_LOG_FOOD.test(hit + after)) return true;
+      break;
+    case "billing":
+      if (D_BIL_EXPECTED.test(after)) return true;
+      if (D_BIL_RENEW.test(hit) && (D_BIL_RENEW_BEFORE.test(before) || D_BIL_RENEW_AFTER.test(after))) return true;
+      break;
+    case "notifications":
+      if (D_NOTIF_WIDGET.test(hit) && D_NOTIF_HOMESCREEN.test(hit)) return true;
+      break;
+    case "price":
+      if (D_PRICE_ENERGY.test(hit) && D_PRICE_GYM.test(norm) && !D_PRICE_LIMIT.test(norm)) return true;
+      break;
+    case "privacy":
+      if (D_PRIV_CREEPY.test(hit) && !D_PRIV_CTX.test(norm)) return true;
+      if (D_PRIV_OPTIN.test(before)) return true;
+      if (D_PRIV_TRACK.test(hit) && !D_PRIV_CONSENT.test(norm)) return true;
+      break;
+    case "ai":
+      if (D_AI_SUPPORT_TALK.test(norm) && D_AI_USELESS.test(hit)) return true;
+      if (D_AI_SUPPORT_CTX.test(norm) && D_AI_ANS_RESP.test(hit)) return true;
+      break;
+    case "ads":
+      if (D_ADS_STOPPED.test(before)) return true;
+      break;
+    case "crash":
+      if (RESPONSE_END.test(hit) && CONTROL_BEFORE.test(before) && !DEVICE_BEFORE.test(before)) return true;
+      if (D_CRASH_STREAK.test(before) || (D_CRASH_FREEZ.test(hit) && D_CRASH_FREEZ_AFTER.test(after))) return true;
+      if (D_CRASH_SUP_BEFORE.test(before) && D_CRASH_UNRESP.test(hit)) return true;
+      break;
+    case "performance":
+      if (D_PERF_SLOW_DOWN.test(hit) && D_PERF_SLOW_AFTER.test(after)) return true;
+      break;
   }
-  if (id === "notifications" && /^widgets?\b/i.test(hit) && /\bon my home screen and not\b/i.test(hit)) return true;
-  if (id === "price" && /\benergy\b/i.test(hit) && /\b(?:gym|exercise|workouts?|running|physical|jog|yoga|cycling|eating|miles?)\b/i.test(norm) && !/\b(?:refill|pay|hearts?|lessons?|limit|ads?)\b/i.test(norm)) return true;
-  if (id === "privacy" && /^(?:creepy|creepily|sketchy|shady|invasive)$/i.test(hit) && !/\b(?:tracking|data|permission\w*|privacy|location|mic|listen\w*|camera|contacts|personal|access|spy\w*)\b/i.test(norm)) return true;
-  if (id === "privacy" && /\b(?:opted in to|agreed to|i chose to|i allowed|i granted|explained why they need)\s+$/i.test(before)) return true;
-  if (id === "ai" && /(?:only (?:talk|speak) to|customer service|customer support)\b/i.test(norm) && /(?:useless|terrible|awful) ai/i.test(hit)) return true;
-  if (id === "ads" && /\b(?:stopped showing|disabled|removed|turned off)(?:\s+\w+){0,2}\s+$/i.test(before)) return true;
 
-  if ((id === "regression" || id === "onboarding") && CONTROL_HIT.test(hit)) {
-    if (DEVICE_BEFORE.test(hit.replace(RESPONSE_END, ""))) return true;
-    if (/^,?\s+(?:but |and )?(?:now )?(?:that |it )?(?:is |was |has been )?(?:now )?(?:fixed|resolved|working|works)\b/i.test(after)) return true;
-    if (id === "onboarding" && !/\b(?:visible|taps?|tapped|click\w*|press\w*|unresponsive)\b/i.test(hit + after)) return true;
-  }
-  if (id === "onboarding" && /^overwhelming$/i.test(hit) &&
-      /\b(?:ads?|advertising|notifications?|subscription|price|fees?|charges?)\s+(?:(?:are|was|is|were|can be|really|too|so|quite) )*$/i.test(before)) return true;
-  if (id === "crash") {
-    if (RESPONSE_END.test(hit) && CONTROL_BEFORE.test(before) && !DEVICE_BEFORE.test(before)) return true;
-    if (/\bstreak\s+$/i.test(before) || /^freez\w*$/i.test(hit) && /^\s+(?:the|your|my|a|some|dough|food|meals|soup|fruit|credit|account)\b/i.test(after)) return true;
-    if (/\b(?:support|customer service|team|developer)\s+(?:is |was |has been )?$/i.test(before) && /^unresponsive$/i.test(hit)) return true;
-  }
-  if (id === "onboarding" && /features$/i.test(hit) && /\b(?:taking away|removing|removed|lost|took away)\s+$/i.test(before)) return true;
-  if (id === "login") {
-    if (/^(?:broke|ended|reset|ruined)\b/i.test(hit) && /streak$/i.test(hit) && /\b(?:i|we|you|voluntarily|intentionally|manually)\s+$/i.test(before)) return true;
-    if (/^(?:signed|logged) me out$/i.test(hit) && (/\b(?:teacher|parent|coach|manager)\s+$/i.test(before) ||
-        /^\s+(?:as (?:expected|requested)|on purpose|at my request)\b/i.test(after))) return true;
-    if (/\b(?:payment|price|pay|subscription)\b.*\bagain$/i.test(hit)) return true;
-    if (/^(?:lose|losing|lost)\b/i.test(hit) && /\b(?:if|until|unless|in case|worried|afraid|don't want to|scared|might|could)(?: (?:i|we|you|they|i'll|i'd|you'll|i'm|to|ever|accidentally)){0,2} $/i.test(before)) return true;
-    if (/^deleted (?:my |the )?account\b/i.test(hit) && !/\b(?:app|they|it|service|team|support|automatically|randomly|someone|system|without)\b/i.test(before + after)) return true;
-    if (/^deleted (?:my |the )?account\b/i.test(hit) && /\b(?:since|but|then|i)\s+$/i.test(before)) return true;
-    if (/\b(?:i|we|i've|we've|i have|we have|manually|intentionally|to)\s+(?:just |already )?$/i.test(before) && /^(?:deleted|erased|wiped)\b/i.test(hit)) return true;
-    if (/\blog in\s+(?:food|meals?|calories|entries|steps|water|workouts?)\b/i.test(hit + after)) return true;
-  }
-  if (id === "performance" && /^slow down$/i.test(hit) && /^(?:\s+(?:the|my|a|your))?\s+(?:narrat\w*|voice|audio|speech|video|playback|music|pace|reading|speed)\b/i.test(after)) return true;
-  if (id === "privacy" && /\b(?:tracks?|records?|monitors?) (?:my|our|your) activity\b/i.test(hit) && !/\b(?:permission|consent|without|creepy|invasive|unwanted|unnecessary)\b/i.test(norm)) return true;
-  if (id === "ai" && /\b(?:support|customer service|email|refund|ticket|contacted|reply|respond)\b/i.test(norm) && /\b(?:answer|response)\b/i.test(hit)) return true;
-  if (id === "onboarding" && /^confus/i.test(hit) && /\b(?:predictions?|horoscopes?|readings?|answers?)\b/i.test(before)) return true;
-  return false;
-}
-
-function sentenceMatchesWedge(norm, wedge) {
-  for (const pattern of wedge.patterns) {
-    pattern.lastIndex = 0;
-    let m;
-    while ((m = pattern.exec(norm)) !== null) {
-      if (!m[0]) pattern.lastIndex++;
-      else if (!dismissed(norm, m, wedge.id)) return true;
-    }
-  }
-  return false;
+  return D_COORD_NEG.test(before);
 }
 
 const FRICTION = /\b(?:can['’]t|won['’]t|doesn['’]t|cannot|unable|lost|without|forced|stuck|removed|missing|unusable|broken|wrong|charge[ds]?|cancel|paywall|every time|no longer|used to|instead of|after|when|before|since|because|until|each time|now)\b/i;
 const DETAIL = /[\d£$€]|\b(?:button|tap|screen|settings|account|update|version|steps?|login|lesson|streak|subscription|trial|premium|features?|history|search|scan\w*|barcode|diary|meals?|friends?|entries|menu|layout|chart|reading|predict\w*|horoscope\w*|notification\w*|email|watch|phone|ipad|mic|microphone|listening|download\w*|minutes?|seconds?|days?)\b/i;
-// Rank a reproducible action above generic disappointment on the same topic.
 const SPECIFIC = {
   privacy: /contacts|microphone|\bmic\b|camera|access|before|permission|data|location/i,
   paywall: /barcode|scanner|behind|locked|before|trial|without|subscription/i,
@@ -780,54 +1439,151 @@ const SPECIFIC = {
   support: /automated|repl(y|ied)|response|ticket|days?|weeks?|refus\w*|denied|ignored/i
 };
 
+const SPECIFIC_BY_IDX = WEDGES.map((w) => SPECIFIC[w.id] || null);
+const LEADING_CONN_RE = /^(?:also|and|so|but|why|yes|no)\b/i;
+const NOISE_RE = /([!?.])\1{2,}|\b[A-Z]{5,}\s+[A-Z]{4,}|(?:https?:\/\/|www\.|[\w.-]+@[\w.-]+\.)/;
 
-function phraseScore(text, id) {
-  let score = text.length >= 45 && text.length <= 200 ? 12 : text.length >= 25 && text.length <= 260 ? 3 : -4;
-  if (text.length >= 60 && text.length <= 155) score += 2;
+function phraseScoreIdx(text, wi) {
+  const len = text.length;
+  let score = len >= 45 && len <= 200 ? 12 : len >= 25 && len <= 260 ? 3 : -4;
+  if (len >= 60 && len <= 155) score += 2;
   if (FRICTION.test(text)) score += 4;
-  if (SPECIFIC[id]?.test(text)) score += 5;
+  const spec = SPECIFIC_BY_IDX[wi];
+  if (spec && spec.test(text)) score += 5;
   if (DETAIL.test(text)) score += 3;
-  if (/^(?:also|and|so|but|why|yes|no)\b/i.test(text)) score--;
-  if (/([!?.])\1{2,}|\b[A-Z]{5,}\s+[A-Z]{4,}|(?:https?:\/\/|www\.|[\w.-]+@[\w.-]+\.)/.test(text)) score -= 3;
+  if (LEADING_CONN_RE.test(text)) score--;
+  if (NOISE_RE.test(text)) score -= 3;
   return score;
 }
 
-// Keep offsets in the original. Never splice words together, trim to a prefix
-// that drops the complaint, or add an ellipsis to a purported verbatim quote.
+function evalHitPats(norm, hitCount) {
+  let matched = 0;
+  for (let i = 0; i < hitCount; i++) {
+    const pIdx = hitPats[i];
+    const pBit = PAT_WEDGE_BIT_ARR[pIdx];
+    if ((matched & pBit) !== 0) continue;
+    const wId = WEDGES[PAT_WEDGE_IDX_ARR[pIdx]].id;
+    const pattern = ALL_PATTERNS[pIdx];
+    pattern.lastIndex = 0;
+    let m;
+    while ((m = pattern.exec(norm)) !== null) {
+      if (!m[0]) pattern.lastIndex++;
+      else if (!dismissed(norm, m, wId)) { matched |= pBit; break; }
+    }
+  }
+  return matched;
+}
+
+function getClauses(s) {
+  if (s.clauses !== null) return s.clauses;
+  const raw = s.text.split(CLAUSE_SPLIT_RE);
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const clause = raw[i];
+    if (clause.length >= 35 && clause.length <= 200) {
+      out.push({ text: clause, norm: normalizeForMatch(clause), testedMask: 0, matchedMask: 0 });
+    }
+  }
+  s.clauses = out;
+  return out;
+}
+
+function clauseMatchesWedge(c, wi, allowedMask) {
+  const bit = 1 << wi;
+  if ((c.testedMask & bit) === 0) {
+    const needMask = allowedMask & ~c.testedMask;
+    const hc = acScanPats(c.norm, needMask);
+    if (hc > 0) c.matchedMask |= evalHitPats(c.norm, hc);
+    c.testedMask |= needMask;
+  }
+  return (c.matchedMask & bit) !== 0;
+}
+
 function matchReview(review) {
-  const candidates = splitSentences(review.body);
-  if (review.title && review.title !== review.body) candidates.push(...splitSentences(review.title, true));
-  const hits = [];
-  for (const wedge of WEDGES) {
-    let best = null;
-    for (const s of candidates) {
-      if (!sentenceMatchesWedge(s.norm, wedge)) continue;
-      const consider = (phrase, extra = 0) => {
-        const score = phraseScore(phrase, wedge.id) + extra - (s.title ? 2 : 0);
-        if (!best || score > best.score) best = { id: wedge.id, phrase, score };
+  const body = review.body;
+  const hasTitle = Boolean(review.title && review.title !== body);
+
+  let candidates;
+  let preHitCount = -1;
+  if (!hasTitle && !HAS_SENT_BREAK_RE.test(body)) {
+    const [a, b] = trimSpan(body, 0, body.length);
+    if (b - a < 3) return [];
+    const piece = a === 0 && b === body.length ? body : body.slice(a, b);
+    const norm = normalizeForMatch(piece);
+    preHitCount = acScanPats(norm, 0xFFFF);
+    if (preHitCount === 0) return [];
+    candidates = [{ text: piece, title: false, norm, context: [], start: a, sig: -1, clauses: null }];
+  } else {
+    candidates = splitSentences(body);
+    if (hasTitle) {
+      const titleSents = splitSentences(review.title, true);
+      for (let i = 0; i < titleSents.length; i++) candidates.push(titleSents[i]);
+    }
+  }
+
+  let matchedWedgesMask = 0;
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const s = candidates[ci];
+    const norm = s.norm;
+    const hitCount = preHitCount >= 0 ? preHitCount : acScanPats(norm, 0xFFFF);
+    if (hitCount === 0) continue;
+    const sentMask = evalHitPats(norm, hitCount);
+    if (sentMask === 0) continue;
+
+    const titlePenalty = s.title ? 2 : 0;
+    const sText = s.text;
+    const sLen = sText.length;
+
+    let rem = sentMask;
+    while (rem !== 0) {
+      const bit = rem & -rem;
+      const wi = 31 - Math.clz32(bit);
+      rem ^= bit;
+
+      const consider = (phrase, extra) => {
+        const score = phraseScoreIdx(phrase, wi) + extra - titlePenalty;
+        if ((matchedWedgesMask & bit) === 0 || score > bestScoreArr[wi]) {
+          matchedWedgesMask |= bit;
+          bestScoreArr[wi] = score;
+          bestPhraseArr[wi] = phrase;
+        }
       };
-      consider(s.text);
-      if (s.text.length < 45) {
-        for (const context of s.context) {
+
+      consider(sText, 0);
+      if (sLen < 45) {
+        const ctx = s.context;
+        for (let k = 0; k < ctx.length; k++) {
+          const context = ctx[k];
           if (context.length <= 200 && (FRICTION.test(context) || DETAIL.test(context))) consider(context, -2);
         }
-      } else if (s.text.length > 200) {
-        // Prefer an intact clause when a run-on sentence contains several issues.
-        for (const clause of s.text.split(/\s*(?:[;:]\s+|,\s+(?=(?:I[’\x27 ]|we |it |the |and |but |now |they ))|\s+[—–-]\s+)\s*/i)) {
-          if (clause.length >= 35 && clause.length <= 200 && sentenceMatchesWedge(normalizeForMatch(clause), wedge)) consider(clause, -1);
+      } else if (sLen > 200) {
+        const clauses = getClauses(s);
+        for (let k = 0; k < clauses.length; k++) {
+          if (clauseMatchesWedge(clauses[k], wi, sentMask)) consider(clauses[k].text, -1);
         }
       }
     }
-    if (best) hits.push(best);
+  }
+
+  if (matchedWedgesMask === 0) return [];
+  const hits = [];
+  for (let wi = 0; wi < WEDGE_COUNT; wi++) {
+    if ((matchedWedgesMask & (1 << wi)) !== 0) {
+      hits.push({ id: WEDGES[wi].id, idx: wi, phrase: bestPhraseArr[wi], score: bestScoreArr[wi] });
+    }
   }
   return hits;
 }
 
-/** One exact, evidence-bearing phrase per matched theme. */
 export function detectWedges(text) {
-  return matchReview({ body: String(text || "") }).map(({ id, phrase }) => ({ id, name: WEDGES.find((w) => w.id === id).name, phrase }));
+  const hits = matchReview({ body: String(text || "") });
+  const out = new Array(hits.length);
+  for (let i = 0; i < hits.length; i++) {
+    const h = hits[i];
+    out[i] = { id: h.id, name: WEDGE_NAME_BY_ID.get(h.id), phrase: h.phrase };
+  }
+  return out;
 }
-
 
 // ─────────────────────────────────────────────────────────────
 // Analysis
@@ -845,23 +1601,27 @@ export function severityLabel(score) {
   return "Moderate";
 }
 
-// A version concentration compares this theme within the chosen ratings to
-// all OTHER versioned reviews in that same slice. It is not the 1-star trend.
-function wedgeSpike(counts, totals) {
-  const versions = Object.keys(totals);
-  const total = versions.reduce((sum, v) => sum + totals[v], 0);
-  const count = versions.reduce((sum, v) => sum + (counts[v] || 0), 0);
+function cmpDateDesc(a, b) {
+  const da = a.date || "", db = b.date || "";
+  return da === db ? 0 : db > da ? 1 : -1;
+}
+
+function wedgeSpike(counts, totals, versionList) {
+  let total = 0, count = 0;
+  for (let i = 0; i < versionList.length; i++) {
+    const v = versionList[i];
+    total += totals[v];
+    count += counts[v] || 0;
+  }
   let best = null;
-  for (const version of versions) {
-    const n = totals[version];
-    const hits = counts[version] || 0;
-    const otherTotal = total - n;
-    const otherCount = count - hits;
+  for (let i = 0; i < versionList.length; i++) {
+    const version = versionList[i];
+    const n = totals[version], hits = counts[version] || 0;
+    const otherTotal = total - n, otherCount = count - hits;
     if (n < 4 || hits < 3 || otherTotal < 4) continue;
-    const rate = hits / n;
-    const baseline = otherCount / otherTotal;
+    const rate = hits / n, baseline = otherCount / otherTotal;
     if (rate < 0.2 || rate < baseline * 2) continue;
-    const lift = baseline ? Math.round(10 * rate / baseline) / 10 : null;
+    const lift = baseline ? Math.round((10 * rate) / baseline) / 10 : null;
     const difference = rate - baseline;
     if (!best || difference > best.difference || (difference === best.difference && compareVersions(version, best.version) > 0)) {
       best = { version, count: hits, total: n, rate, otherCount, otherTotal, baseline, lift, difference };
@@ -870,118 +1630,115 @@ function wedgeSpike(counts, totals) {
   return best;
 }
 
-
-/**
- * analyzeReviews(reviews, { ratingFocus: "1-2" | "1-3" | "all", appName, now, minVersionReviews })
- * `now` defaults to the newest review in the data so velocity is always measured against the dataset's own window.
- */
 export function analyzeReviews(reviews, opts = {}) {
   const focusKey = Object.hasOwn(RATING_FOCUS, opts.ratingFocus) ? opts.ratingFocus : "1-2";
   const focusMax = RATING_FOCUS[focusKey].max;
   const minVersionReviews = opts.minVersionReviews || 5;
-  const all = dedupeReviews((reviews || []).map((r) => normalizeReview(r)).filter(Boolean));
-  const focus = all.filter((r) => r.rating <= focusMax);
 
-  const maxTs = all.reduce((m, r) => Math.max(m, r.ts || 0), 0);
-  const windowEnd = opts.now || maxTs || 0;
+  const normalized = [];
+  if (reviews) {
+    for (let i = 0; i < reviews.length; i++) {
+      const nr = normalizeReview(reviews[i]);
+      if (nr) normalized.push(nr);
+    }
+  }
+  const all = dedupeReviews(normalized);
 
   const ratingDist = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-  let ratingSum = 0;
-  for (const r of all) {
-    ratingDist[r.rating] += 1;
-    ratingSum += r.rating;
-  }
-
-  // Version stats over ALL reviews (1★ rate needs every rating in a version as its denominator).
+  let ratingSum = 0, maxTs = 0;
+  const focus = [];
   const vmap = new Map();
-  for (const r of all) {
-    if (!r.version) continue;
-    if (!vmap.has(r.version)) vmap.set(r.version, { version: r.version, total: 0, oneStar: 0, twoStar: 0, sum: 0, focusTotal: 0 });
-    const v = vmap.get(r.version);
-    v.total += 1;
-    v.sum += r.rating;
-    if (r.rating === 1) v.oneStar += 1;
-    if (r.rating === 2) v.twoStar += 1;
-    if (r.rating <= focusMax) v.focusTotal += 1;
+
+  for (let i = 0; i < all.length; i++) {
+    const r = all[i], rt = r.rating;
+    ratingDist[rt] += 1;
+    ratingSum += rt;
+    if (r.ts > maxTs) maxTs = r.ts;
+    if (rt <= focusMax) focus.push(r);
+    if (r.version) {
+      let v = vmap.get(r.version);
+      if (!v) { v = { version: r.version, total: 0, oneStar: 0, twoStar: 0, sum: 0, focusTotal: 0 }; vmap.set(r.version, v); }
+      v.total += 1;
+      v.sum += rt;
+      if (rt === 1) v.oneStar += 1;
+      else if (rt === 2) v.twoStar += 1;
+      if (rt <= focusMax) v.focusTotal += 1;
+    }
   }
+  const windowEnd = opts.now || maxTs || 0;
+
   const versions = [...vmap.values()].sort((a, b) => compareVersions(a.version, b.version));
   const spikes = [];
-  versions.forEach((v, idx) => {
+  let cumTotal = 0, cumOne = 0;
+  const focusTotals = Object.create(null);
+  const focusVersionList = [];
+
+  for (let idx = 0; idx < versions.length; idx++) {
+    const v = versions[idx];
     v.oneStarRate = v.total ? v.oneStar / v.total : 0;
     v.lowRate = v.total ? (v.oneStar + v.twoStar) / v.total : 0;
     v.avgRating = v.total ? Math.round((v.sum / v.total) * 100) / 100 : 0;
     v.baselineRate = null;
     v.lift = null;
     v.isRegression = false;
-    if (idx > 0 && v.total >= minVersionReviews) {
-      const prior = versions.slice(0, idx);
-      const priorTotal = prior.reduce((s, p) => s + p.total, 0);
-      const priorOne = prior.reduce((s, p) => s + p.oneStar, 0);
-      if (priorTotal >= minVersionReviews) {
-        v.priorTotal = priorTotal;
-        v.priorOne = priorOne;
-        v.baselineRate = priorOne / priorTotal;
-        if (priorOne) v.lift = Math.round(10 * v.oneStarRate / v.baselineRate) / 10;
-        const excess = v.oneStar - v.baselineRate * v.total;
-        if (v.oneStarRate >= 0.15 && v.oneStarRate >= 1.75 * v.baselineRate && excess >= 2) {
-          v.isRegression = true;
-          spikes.push(v);
-        }
+    if (idx > 0 && v.total >= minVersionReviews && cumTotal >= minVersionReviews) {
+      v.priorTotal = cumTotal;
+      v.priorOne = cumOne;
+      v.baselineRate = cumOne / cumTotal;
+      if (cumOne) v.lift = Math.round((10 * v.oneStarRate) / v.baselineRate) / 10;
+      const excess = v.oneStar - v.baselineRate * v.total;
+      if (v.oneStarRate >= 0.15 && v.oneStarRate >= 1.75 * v.baselineRate && excess >= 2) {
+        v.isRegression = true;
+        spikes.push(v);
       }
     }
-  });
+    cumTotal += v.total;
+    cumOne += v.oneStar;
+    if (v.focusTotal) { focusTotals[v.version] = v.focusTotal; focusVersionList.push(v.version); }
+  }
   spikes.sort((a, b) => (b.oneStarRate - b.baselineRate) - (a.oneStarRate - a.baselineRate));
   const latestVersion = versions.length ? versions[versions.length - 1].version : "";
-  const focusTotals = Object.create(null);
-  for (const v of versions) if (v.focusTotal) focusTotals[v.version] = v.focusTotal;
 
-  // Wedge matching over the focus slice.
-  const agg = new Map(WEDGES.map((w) => [w.id, { count: 0, oneStar: 0, recent30: 0, prior30: 0, helpful: 0, ratingSum: 0, byVersion: Object.create(null), quotes: [] }]));
+  const agg = new Array(WEDGE_COUNT);
+  for (let i = 0; i < WEDGE_COUNT; i++) {
+    agg[i] = { count: 0, oneStar: 0, recent30: 0, prior30: 0, helpful: 0, ratingSum: 0, byVersion: Object.create(null), quotes: [] };
+  }
   const matches = Object.create(null);
-  let unmatched = 0;
-  let recentTotal = 0;
-  let priorTotal = 0;
-  for (const r of focus) {
+  let unmatched = 0, recentTotal = 0, priorTotal = 0;
+  for (let i = 0; i < focus.length; i++) {
+    const r = focus[i];
     const age = r.ts ? (windowEnd - r.ts) / DAY_MS : Infinity;
     const recent = age >= 0 && age < 30;
     const prior = age >= 30 && age < 60;
     if (recent) recentTotal++;
     if (prior) priorTotal++;
     const hits = matchReview(r);
-    if (!hits.length) {
-      unmatched += 1;
-      continue;
-    }
-    matches[r.id] = hits.map((h) => h.id);
-    for (const hit of hits) {
-      const a = agg.get(hit.id);
+    if (!hits.length) { unmatched += 1; continue; }
+    const ids = new Array(hits.length);
+    const rt = r.rating, help = r.helpful || 0, ver = r.version;
+    const qBonus = (5 - rt) * 2 + (help < 3 ? help : 3);
+    for (let j = 0; j < hits.length; j++) {
+      const hit = hits[j];
+      ids[j] = hit.id;
+      const a = agg[hit.idx];
       a.count += 1;
-      a.ratingSum += r.rating;
-      a.helpful += r.helpful || 0;
-      if (r.rating === 1) a.oneStar += 1;
+      a.ratingSum += rt;
+      a.helpful += help;
+      if (rt === 1) a.oneStar += 1;
       if (recent) a.recent30++;
       if (prior) a.prior30++;
-      if (r.version) a.byVersion[r.version] = (a.byVersion[r.version] || 0) + 1;
-      const phrase = hit.phrase;
-      a.quotes.push({
-        text: phrase,
-        rating: r.rating,
-        version: r.version,
-        reviewId: r.id,
-        author: r.author,
-        date: r.date,
-        helpful: r.helpful || 0,
-        score: hit.score + (5 - r.rating) * 2 + Math.min(3, r.helpful || 0)
-      });
+      if (ver) a.byVersion[ver] = (a.byVersion[ver] || 0) + 1;
+      a.quotes.push({ text: hit.phrase, rating: rt, version: ver, reviewId: r.id, author: r.author, date: r.date, helpful: help, score: hit.score + qBonus });
     }
+    matches[r.id] = ids;
   }
 
-  const ranked = WEDGES.map((w) => {
-    const a = agg.get(w.id);
+  const ranked = new Array(WEDGE_COUNT);
+  for (let wi = 0; wi < WEDGE_COUNT; wi++) {
+    const w = WEDGES[wi], a = agg[wi];
     const share = focus.length ? a.count / focus.length : 0;
-    const spike = wedgeSpike(a.byVersion, focusTotals);
+    const spike = wedgeSpike(a.byVersion, focusTotals, focusVersionList);
     const oneStarRatio = a.count ? a.oneStar / a.count : 0;
-    // Compare shares, not download volume. A short feed cannot show a rise.
     const comparable = recentTotal >= 4 && priorTotal >= 4 && a.recent30 + a.prior30 >= 2;
     const recentRate = comparable ? a.recent30 / recentTotal : 0;
     const priorRate = comparable ? a.prior30 / priorTotal : 0;
@@ -993,100 +1750,85 @@ export function analyzeReviews(reviews, opts = {}) {
       if (a.count < 2) score *= 0.6;
       score = clamp(Math.round(score * w.weight), 0, 100);
     }
-    const taskCounts = Object.create(null);
-    for (const q of a.quotes) {
-      const { task } = experimentFor(w.id, q.text);
-      taskCounts[task] = (taskCounts[task] || 0) + 1;
+
+    const qList = a.quotes, qLen = qList.length;
+    const taskCounts = {};
+    const plans = new Array(qLen);
+    for (let i = 0; i < qLen; i++) {
+      const plan = experimentFor(w.id, qList[i].text);
+      plans[i] = plan;
+      taskCounts[plan.task] = (taskCounts[plan.task] || 0) + 1;
     }
-    // Break close ties in favor of a concrete task supported by independent reviews.
-    for (const q of a.quotes) {
-      const plan = experimentFor(w.id, q.text);
-      if (plan.specific && q.text.length >= 45 && q.text.length <= 200) q.score += Math.min(5, 2 + taskCounts[plan.task]);
+
+    const bestByText = new Map();
+    for (let i = 0; i < qLen; i++) {
+      const q = qList[i], plan = plans[i], tl = q.text.length;
+      if (plan.specific && tl >= 45 && tl <= 200) {
+        const bump = 2 + taskCounts[plan.task];
+        q.score += bump < 5 ? bump : 5;
+      }
+      const key = q.text.toLowerCase();
+      const prev = bestByText.get(key);
+      if (!prev || q.score > prev.score || (q.score === prev.score && cmpDateDesc(prev, q) > 0)) bestByText.set(key, q);
     }
-    const seen = new Set();
-    const ordered = a.quotes
-      .sort((x, y) => y.score - x.score || (y.date || "").localeCompare(x.date || ""))
-      .filter((q) => {
-        const key = q.text.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
+    const ordered = [...bestByText.values()].sort((x, y) => y.score - x.score || cmpDateDesc(x, y));
     const quotes = ordered.slice(0, 6);
-    // Make the evidence for a spike reachable even if it is outside the top six.
-    const example = spike && ordered.find((q) => q.version === spike.version);
-    if (example && !quotes.includes(example)) quotes[5] = example;
-    return {
-      id: w.id,
-      name: w.name,
-      count: a.count,
-      share,
-      oneStarCount: a.oneStar,
-      recent30: a.recent30,
-      prior30: a.prior30,
-      trend: Math.round(trend * 100) / 100,
-      helpful: a.helpful,
-      avgRating: a.count ? Math.round((a.ratingSum / a.count) * 100) / 100 : 0,
-      spike,
-      byVersion: a.byVersion,
-      taskCounts,
-      score,
-      severity: severityLabel(score),
-      quotes
+    if (spike) {
+      let example = null;
+      for (let i = 0; i < ordered.length; i++) {
+        if (ordered[i].version === spike.version) { example = ordered[i]; break; }
+      }
+      if (example && !quotes.includes(example)) quotes[5] = example;
+    }
+    ranked[wi] = {
+      id: w.id, name: w.name, count: a.count, share, oneStarCount: a.oneStar,
+      recent30: a.recent30, prior30: a.prior30, trend: Math.round(trend * 100) / 100,
+      helpful: a.helpful, avgRating: a.count ? Math.round((a.ratingSum / a.count) * 100) / 100 : 0,
+      spike, byVersion: a.byVersion, taskCounts, score, severity: severityLabel(score), quotes
     };
-  });
-  ranked.sort((x, y) => y.score - x.score || y.count - x.count || WEDGES.findIndex((w) => w.id === x.id) - WEDGES.findIndex((w) => w.id === y.id));
+  }
+  ranked.sort((x, y) => y.score - x.score || y.count - x.count || WEDGE_INDEX.get(x.id) - WEDGE_INDEX.get(y.id));
   const leadingQuotes = new Set();
-  ranked.forEach((w, i) => {
+  for (let i = 0; i < ranked.length; i++) {
+    const w = ranked[i];
     w.rank = i + 1;
     const first = w.quotes[0];
-    if (!first) return;
-    const alternative = w.quotes.findIndex((q) => !leadingQuotes.has(q.text) && q.score >= first.score - 4);
+    if (!first) continue;
+    let alternative = -1;
+    for (let j = 0; j < w.quotes.length; j++) {
+      const q = w.quotes[j];
+      if (!leadingQuotes.has(q.text) && q.score >= first.score - 4) { alternative = j; break; }
+    }
     if (alternative > 0) w.quotes.unshift(...w.quotes.splice(alternative, 1));
     leadingQuotes.add(w.quotes[0].text);
-  });
-
-  // Attach top wedges to each spiking version.
-  for (const v of spikes) {
-    v.topWedges = ranked
-      .filter((w) => (w.byVersion[v.version] || 0) >= 2)
-      .sort((x, y) => (y.byVersion[v.version] || 0) - (x.byVersion[v.version] || 0))
-      .slice(0, 3)
-      .map((w) => ({ id: w.id, name: w.name, count: w.byVersion[v.version] }));
   }
-  for (const v of versions) {
+
+  for (let i = 0; i < spikes.length; i++) {
+    const v = spikes[i], ver = v.version;
+    v.topWedges = ranked.filter((w) => (w.byVersion[ver] || 0) >= 2).sort((x, y) => (y.byVersion[ver] || 0) - (x.byVersion[ver] || 0)).slice(0, 3).map((w) => ({ id: w.id, name: w.name, count: w.byVersion[ver] }));
+  }
+  for (let i = 0; i < versions.length; i++) {
+    const v = versions[i];
     if (!v.topWedges) {
-      v.topWedges = ranked
-        .filter((w) => (w.byVersion[v.version] || 0) >= 1)
-        .sort((x, y) => (y.byVersion[v.version] || 0) - (x.byVersion[v.version] || 0))
-        .slice(0, 2)
-        .map((w) => ({ id: w.id, name: w.name, count: w.byVersion[v.version] }));
+      const ver = v.version;
+      v.topWedges = ranked.filter((w) => (w.byVersion[ver] || 0) >= 1).sort((x, y) => (y.byVersion[ver] || 0) - (x.byVersion[ver] || 0)).slice(0, 2).map((w) => ({ id: w.id, name: w.name, count: w.byVersion[ver] }));
     }
     delete v.sum;
   }
 
-  const sources = new Set(all.map((r) => r.appName).filter(Boolean));
-  const appIds = [...new Set(all.map((r) => r.appId).filter(Boolean))];
+  const sources = new Set(), appIdSet = new Set();
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].appName) sources.add(all[i].appName);
+    if (all[i].appId) appIdSet.add(all[i].appId);
+  }
+  const appIds = [...appIdSet];
   const appId = appIds.length === 1 ? appIds[0] : "";
   return {
-    app: {
-      name: opts.appName || (sources.size === 1 ? [...sources][0] : sources.size > 1 ? [...sources].join(" + ") : appId ? "App " + appId : "Your competitor"),
-      appId
-    },
-    total: all.length,
-    ratingFocus: focusKey,
-    focusLabel: RATING_FOCUS[focusKey].label,
-    focusCount: focus.length,
-    recentTotal,
-    priorTotal,
-    unmatched,
+    app: { name: opts.appName || (sources.size === 1 ? [...sources][0] : sources.size > 1 ? [...sources].join(" + ") : appId ? "App " + appId : "Your competitor"), appId },
+    total: all.length, ratingFocus: focusKey, focusLabel: RATING_FOCUS[focusKey].label, focusCount: focus.length,
+    recentTotal, priorTotal, unmatched,
     avgRating: all.length ? Math.round((ratingSum / all.length) * 100) / 100 : 0,
-    ratingDist,
-    windowEnd,
-    latestVersion,
-    wedges: ranked,
-    matches,
-    versions,
+    ratingDist, windowEnd, latestVersion, wedges: ranked, matches, versions,
     regressions: { spikes, worst: spikes[0] || null }
   };
 }
@@ -1161,16 +1903,20 @@ export const sampleReviews = SAMPLE_REVIEWS.map(({ rating, title, body, version,
   ({ rating, title, body, version, date }));
 
 export function run({ reviews = sampleReviews }) {
-  for (const { date } of reviews) {
-    if (date && (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date))
+  for (let i = 0; i < reviews.length; i++) {
+    const { date } = reviews[i];
+    if (date && (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) {
       throw new RangeError("Invalid review date. Use YYYY-MM-DD.");
+    }
   }
   const { total, focusCount, unmatched, wedges, avgRating, ratingDist } = analyzeReviews(reviews);
-  const themes = wedges.filter(w => w.count).map(w => {
+  const themes = [];
+  for (let i = 0; i < wedges.length; i++) {
+    const w = wedges[i];
+    if (!w.count) continue;
     const quotes = w.quotes.map(({ text, rating, version, date }) => ({ text, rating, version, date }));
     const { task, fix, metric } = experimentFor(w.id, quotes[0].text);
-    return { id: w.id, name: w.name, count: w.count, severityScore: w.score, severity: w.severity,
-      quotes, fixBrief: { task, fix, metric }, spike: w.spike };
-  });
+    themes.push({ id: w.id, name: w.name, count: w.count, severityScore: w.score, severity: w.severity, quotes, fixBrief: { task, fix, metric }, spike: w.spike });
+  }
   return { total, focusCount, unmatched, avgRating, ratingDist, themes };
 }
