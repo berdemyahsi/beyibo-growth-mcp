@@ -100,11 +100,22 @@ const reviewSchema = registry.find(t => t.engine === "reviews").inputSchema;
 registry.push(tool("generate_review_teardown", "Generate a ranked review teardown with evidence, experiments and a Markdown report.", "teardown",
   { reviews: reviewSchema.properties.reviews, appName: string("App name"), platform: string("Store or platform", 50) }, ["reviews"]));
 
+export function restrictSample(schema) {
+  const real = schema.oneOf.slice(0, -1);
+  schema.oneOf = [
+    ...real.map(branch => ({ ...branch, not: { required: ["useSample"] } })),
+    { ...object({ useSample: sampleFlag, intent: intentField }, ["useSample"]) }
+  ];
+}
+for (const { inputSchema } of registry) if (inputSchema.properties.useSample) restrictSample(inputSchema);
+
 export const tools = registry.map(({ engine, ...spec }) => ({ ...spec, tier: engine === "teardown" ? "pro" : "free" }));
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
 // Evaluate only the schema vocabulary used by this registry. Never evaluate client-supplied schemas.
 function matches(value, schema) {
+  if (schema.not && matches(value, schema.not)) return false;
+  if (schema.additionalProperties === false && Object.keys(value).some(k => !Object.hasOwn(schema.properties, k))) return false;
   if (schema.required?.some(key => !Object.hasOwn(value, key))) return false;
   if (schema.maxProperties && Object.keys(value).length > schema.maxProperties) return false;
   if (schema.anyOf && !schema.anyOf.some(s => matches(value, s))) return false;
@@ -112,7 +123,7 @@ function matches(value, schema) {
   return true;
 }
 
-function validate(v, s, path = "arguments") {
+export function validate(v, s, path = "arguments") {
   const fail = msg => { throw new RangeError(path + " " + msg); };
   if (s.type === "object") {
     if (!isObject(v)) fail("must be an object.");

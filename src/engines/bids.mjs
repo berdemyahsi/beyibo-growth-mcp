@@ -224,7 +224,7 @@ const APPLE_HEADER_HINTS = new Set(["avgcpt", "avgcpa", "maxcptbid", "ttr", "mat
 const APPLE_PREAMBLE_RE = /report\s*name|date\s*range|time\s*zone|currency|organi[sz]ation|apple|search\s*ads|campaign\s*group/i;
 
 export function normalizeHeader(cell) {
-  return String(cell == null ? "" : cell)
+  return String(cell == null ? "" : cell).slice(0, 200)
     .toLowerCase()
     .replace(/\([^)]*\)/g, "")
     .replace(/\[[^\]]*\]/g, "")
@@ -257,7 +257,7 @@ function findHeader(rows) {
   return best;
 }
 
-function detectLayout(text) {
+export function detectLayout(text) {
   const head = text.slice(0, DETECT_SLICE);
   let best = null;
   for (const delimiter of ["\t", ",", ";", "|"]) {

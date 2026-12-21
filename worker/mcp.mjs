@@ -2,10 +2,21 @@ import { resources, readResource, prompts, getPrompt } from "../src/catalog.mjs"
 import { catalog, execute, usageHeaders } from "./rest.mjs";
 
 export const version = "1.1.0";
-export async function mcp(request, env, msg) {
+export async function mcp(request, env, msg, fetcher) {
   const { id, method, params = {} } = msg ?? {};
   const error = (code, message) => Response.json({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
   const ok = (result, headers) => Response.json({ jsonrpc: "2.0", id, result }, { headers });
+  if (Array.isArray(msg)) {
+    if (!msg.length || msg.length > 20 || msg.some(item => Array.isArray(item) || item?.method === "initialize"))
+      return error(-32600, "Invalid batch");
+    const results = [], headers = new Headers();
+    for (const item of msg) {
+      const response = await mcp(request, env, item, fetcher);
+      if (response.headers.has("Retry-After")) headers.set("Retry-After", response.headers.get("Retry-After"));
+      if (response.status !== 202) results.push(await response.json());
+    }
+    return results.length ? Response.json(results, { headers }) : new Response(null, { status: 202 });
+  }
   if (msg?.jsonrpc !== "2.0" || typeof method !== "string") return error(-32600, "Invalid request");
   if (id === undefined) return new Response(null, { status: 202 });
   if (typeof id !== "string" && !Number.isSafeInteger(id)) return error(-32600, "Invalid id");
@@ -16,9 +27,12 @@ export async function mcp(request, env, msg) {
       serverInfo: { name: "beyibo-growth-mcp", version }, capabilities: { tools: {}, resources: {}, prompts: {} }
     });
     case "ping": return ok({});
-    case "tools/list": return ok({ tools: catalog.map(t => t.tier === "free" ? t : {
-      ...t, inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties,
-        _idempotencyKey: { type: "string", maxLength: 128, description: "Required for real data unless Idempotency-Key header is set." } } }
+    case "tools/list": return ok({ tools: catalog.map(t => {
+      const { oneOf, ...inputSchema } = structuredClone(t.inputSchema);
+      if (t.tier === "pro") inputSchema.properties._idempotencyKey = {
+        type: "string", maxLength: 128, description: "Required for real data unless Idempotency-Key header is set."
+      };
+      return { ...t, inputSchema };
     }) });
     case "resources/list": return ok({ resources });
     case "resources/templates/list": return ok({ resourceTemplates: [] });
@@ -36,10 +50,11 @@ export async function mcp(request, env, msg) {
         content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError
       }, headers);
       try {
-        const out = await execute(request, env, params.name, params.arguments ?? {}, true);
+        const out = await execute(request, env, params.name, params.arguments ?? {}, true, fetcher);
         return result(out.data, false, usageHeaders(out));
       } catch (err) {
-        return err.payload ? result(err.payload, true) : error(-32603, "Internal error");
+        if (!err.payload) console.error(err);
+        return err.payload ? result(err.payload, true, err.headers) : error(-32603, "Internal error");
       }
     }
     default: return error(-32601, "Method not found");

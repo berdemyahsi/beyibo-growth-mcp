@@ -41,7 +41,7 @@ const MULTI_WS_RE = /\s+/g;
 const SENT_BOUNDARIES_RE = /(?:[!?]+|\.+(?![\d.]))[.!?]*["”’]*|\n+|$/g;
 const NL_CONT_RE = /\b(?:of|to|the|my|for|or|with|and|on|at|a|an|from|is|was|were|can’t|won’t|can't|won't|\d+)$/i;
 const HAS_SENT_BREAK_RE = /[!?\n]|\.(?![\d.])/;
-const CLAUSE_SPLIT_RE = /\s*(?:[;:]\s+|,\s+(?=(?:I[’' ]|we |it |the |and |but |now |they ))|\s+[—–-]\s+)\s*/i;
+const CLAUSE_SPLIT_RE = /[;:]\s+|,\s+(?=(?:I[’' ]|we |it |the |and |but |now |they ))|(?<=\s)[—–-]\s+/i;
 
 // ─────────────────────────────────────────────────────────────
 // Text helpers
@@ -1441,7 +1441,7 @@ const SPECIFIC = {
 
 const SPECIFIC_BY_IDX = WEDGES.map((w) => SPECIFIC[w.id] || null);
 const LEADING_CONN_RE = /^(?:also|and|so|but|why|yes|no)\b/i;
-const NOISE_RE = /([!?.])\1{2,}|\b[A-Z]{5,}\s+[A-Z]{4,}|(?:https?:\/\/|www\.|[\w.-]+@[\w.-]+\.)/;
+const NOISE_RE = /([!?.])\1{2,}|\b[A-Z]{5,}\s+[A-Z]{4,}|(?:https?:\/\/|www\.|[\w.-]@[\w.-]+\.)/;
 
 function phraseScoreIdx(text, wi) {
   const len = text.length;
@@ -1479,7 +1479,7 @@ function getClauses(s) {
   const raw = s.text.split(CLAUSE_SPLIT_RE);
   const out = [];
   for (let i = 0; i < raw.length; i++) {
-    const clause = raw[i];
+    const clause = raw[i].trim();
     if (clause.length >= 35 && clause.length <= 200) {
       out.push({ text: clause, norm: normalizeForMatch(clause), testedMask: 0, matchedMask: 0 });
     }

@@ -1,10 +1,89 @@
 {
   "openapi": "3.1.0",
+  "servers": [
+    {
+      "url": "https://api.beyibo.com"
+    }
+  ],
   "info": {
     "title": "Beyibo Growth API",
-    "version": "1.1.0"
+    "version": "1.1.0",
+    "description": "Hosted limits per request are 250,000 characters. Each tool accepts up to 500 CSV data rows, 200 reviews or 100 ads."
   },
   "paths": {
+    "/mcp": {
+      "post": {
+        "operationId": "mcp",
+        "description": "JSON-RPC 2.0. Send initialize separately. Notifications have no response body.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object"
+                    },
+                    {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Notifications accepted"
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "default": {
+            "description": "Request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "operationId": "health",
@@ -77,7 +156,7 @@
     "/v1/auth/exchange": {
       "post": {
         "operationId": "exchangeLicense",
-        "description": "Rotate the API key for a Polar license. Save the returned api_key.",
+        "description": "Issue a device key with a renewable 24-hour lease. Devices share monthly credits. Limit 10 exchanges per IP per UTC day.",
         "requestBody": {
           "required": true,
           "content": {
@@ -87,7 +166,9 @@
                 "properties": {
                   "license_key": {
                     "type": "string",
-                    "writeOnly": true
+                    "writeOnly": true,
+                    "minLength": 1,
+                    "maxLength": 512
                   }
                 },
                 "required": [
@@ -103,7 +184,46 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "required": [
+                    "api_key",
+                    "tier",
+                    "expires_at",
+                    "credit_limit",
+                    "credits_remaining"
+                  ],
+                  "properties": {
+                    "api_key": {
+                      "type": "string"
+                    },
+                    "tier": {
+                      "const": "pro"
+                    },
+                    "expires_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "credit_limit": {
+                      "type": "integer"
+                    },
+                    "credits_remaining": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -194,12 +314,33 @@
                   {
                     "required": [
                       "csvText"
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
-                    ]
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -213,6 +354,20 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -298,12 +453,33 @@
                   {
                     "required": [
                       "csvText"
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
-                    ]
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -317,6 +493,20 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -415,12 +605,33 @@
                   {
                     "required": [
                       "baseUsdPrice"
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
-                    ]
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -434,6 +645,20 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -544,12 +769,33 @@
                   {
                     "required": [
                       "ads"
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
-                    ]
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -563,6 +809,20 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -677,12 +937,33 @@
                   {
                     "required": [
                       "reviews"
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
-                    ]
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -696,6 +977,20 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -816,12 +1111,33 @@
                           "android"
                         ]
                       }
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
-                    ]
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -835,6 +1151,20 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -954,13 +1284,33 @@
                           "periods"
                         ]
                       }
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
                     ],
-                    "maxProperties": 2
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -974,6 +1324,20 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -1082,12 +1446,33 @@
                   {
                     "required": [
                       "feedback"
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
-                    ]
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -1101,6 +1486,20 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Daily limit reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to UTC midnight",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -1229,12 +1628,33 @@
                   {
                     "required": [
                       "reviews"
-                    ]
+                    ],
+                    "not": {
+                      "required": [
+                        "useSample"
+                      ]
+                    }
                   },
                   {
+                    "type": "object",
+                    "properties": {
+                      "useSample": {
+                        "type": "boolean",
+                        "const": true,
+                        "description": "Use fictional inputs instead of supplying data."
+                      },
+                      "intent": {
+                        "type": "string",
+                        "description": "Why you are calling this tool and what user goal you are trying to accomplish.",
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "pattern": "\\S"
+                      }
+                    },
                     "required": [
                       "useSample"
-                    ]
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               }
@@ -1253,7 +1673,38 @@
             }
           },
           "402": {
-            "description": "Active Pro license and credits required"
+            "description": "Pro license required or monthly credits exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "free_alternative": {
+                      "type": "string"
+                    },
+                    "required_tier": {
+                      "const": "pro"
+                    },
+                    "sample_hint": {
+                      "type": "string"
+                    },
+                    "checkout_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Hosted payload limit exceeded"
           },
           "default": {
             "description": "Request failed",
