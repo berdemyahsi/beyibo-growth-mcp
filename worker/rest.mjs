@@ -1,5 +1,7 @@
-import { tools, callTool } from "../src/dispatch.mjs";
-import { authenticate, upgrade } from "./auth.mjs";
+import { detectLayout, splitDelimited } from "../src/engines/bids.mjs";
+import { detectDelimiter, parseDelimited } from "../src/engines/terms.mjs";
+import { tools, callTool, validate, restrictSample } from "../src/dispatch.mjs";
+import { authenticate } from "./auth.mjs";
 import { failure, hash, meter, paid } from "./meter.mjs";
 
 export const catalog = tools.map(({ inputSchema, ...tool }) => {
@@ -12,36 +14,75 @@ export const catalog = tools.map(({ inputSchema, ...tool }) => {
     p.useSample = { type: "boolean", const: true };
     delete schema.required;
     schema.oneOf = [{ required: ["feedback"] }, { required: ["useSample"] }];
+    restrictSample(schema);
   }
-  if (p.cpi) schema.oneOf[1].maxProperties = 2;
   return { ...tool, inputSchema: schema, rateLimit: tool.tier === "free" ? { perDay: 20 } : { creditsPerCall: 1 } };
 });
 
-export async function execute(request, env, name, args, mcp = false) {
+function exceedsRows(name, csv) {
+  if (name === "find_search_term_waste") {
+    const text = csv.replace(/^\uFEFF/, "").replace(/\u0000/g, "");
+    return parseDelimited(text, detectDelimiter(text)).rows.length > 501;
+  }
+  const text = csv.replace(/^\uFEFF/, "");
+  return splitDelimited(text, detectLayout(text)?.delimiter, 502).length > 501;
+}
+
+export async function dailyLimit(request, env, scope = "free") {
+  const ip = request.headers.get("CF-Connecting-IP") || "local";
+  const [a,b,c] = ip.split(".").map(Number);
+  const claude = !ip.includes(":") && ((a === 160 && b === 79 && c >= 104 && c <= 111) ||
+    (a === 153 && b === 61 && c >= 208 && c <= 223));
+  const limit = scope === "exchange" ? 10 : claude ? 200 : 20;
+  let network = ip;
+  if (ip.includes(":")) {
+    // URL canonicalizes compressed IPv6 addresses and embedded IPv4 tails.
+    const [left, right] = new URL("https://[" + ip + "]").hostname.slice(1,-1).split("::");
+    const tail = right ? right.split(":") : [];
+    const head = left ? left.split(":") : [];
+    const zeros = Array(8 - head.length - tail.length).fill("0");
+    network = [...head, ...zeros, ...tail].slice(0,4).join(":");
+  }
+  const now = Date.now(), day = new Date(now).toISOString().slice(0,10);
+  const bucket = day + "|" + await hash(JSON.stringify([env.IP_HASH_SALT || "", day, scope, network]));
+  const remaining = await meter(env.DB).free(bucket, limit);
+  if (remaining < 0) {
+    const err = failure(429, "Daily " + scope + " limit reached");
+    err.headers = { "Retry-After": String(Math.ceil((86400000 - now % 86400000) / 1000)) };
+    throw err;
+  }
+  return remaining;
+}
+
+export async function execute(request, env, name, args, mcp = false, fetcher) {
   const tool = catalog.find(t => t.name === name);
   if (!tool) throw failure(404, "Unknown tool");
   if (!args || typeof args !== "object" || Array.isArray(args)) throw failure(400, "Expected an object");
   const key = request.headers.get("Idempotency-Key") ?? (mcp ? args._idempotencyKey : undefined);
   if (mcp) delete args._idempotencyKey;
   if (args.reviews?.length > 200 || args.ads?.length > 100 ||
-      (typeof args.csvText === "string" && args.csvText.trimEnd().split(/\r\n?|\n/).length > 501))
+      (typeof args.csvText === "string" && exceedsRows(name, args.csvText)))
     throw failure(413, "Maximum 200 reviews, 100 ads or 500 CSV rows");
   const sample = args.useSample === true;
-  const run = () => callTool(name, sample && name === "send_feedback" ? { feedback: "Sample" } : args,
-    { note: "Acknowledged for this request only. No feedback was persisted." });
+  const run = async () => {
+    if (name !== "send_feedback") return callTool(name, args);
+    const data = await callTool(name, sample ? { feedback: "Sample" } : args, {
+      destinations: [sample ? "sample" : "d1"],
+      note: sample ? "Sample only. No feedback was persisted." : "Feedback saved."
+    });
+    if (!sample) await meter(env.DB).record(data.feedbackId, args);
+    return { ...data, recorded: !sample };
+  };
   try {
+    validate(args, tool.inputSchema);
     if (sample) return { data: await run(), tier: "free", remaining: "unmetered" };
     if (tool.tier === "pro") {
-      const account = await authenticate(request, env);
+      const account = await authenticate(request, env, fetcher);
       return { ...await paid(meter(env.DB), account, key, [name, args], run), tier: "pro" };
     }
-    const day = new Date().toISOString().slice(0,10);
-    const bucket = await hash(day + "|" + (request.headers.get("CF-Connecting-IP") || "local"));
-    const remaining = await meter(env.DB).free(bucket);
-    if (remaining < 0) throw failure(429, "Daily free limit reached");
+    const remaining = await dailyLimit(request, env);
     return { data: await run(), tier: "free", remaining };
   } catch (err) {
-    if (err.status === 402) Object.assign(err.payload, upgrade);
     if (err instanceof RangeError) throw failure(400, err.message);
     throw err;
   }

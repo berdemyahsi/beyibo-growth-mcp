@@ -8,6 +8,12 @@ import { openapi } from "../worker/openapi.mjs";
 const files = ["worker","src/engines"].flatMap(dir => readdirSync(dir).filter(f=>f.endsWith(".mjs")).map(f=>dir+"/"+f));
 for (const file of [...files, "src/dispatch.mjs", "src/catalog.mjs"])
   assert.doesNotMatch(readFileSync(file,"utf8"), /node:|\b(?:process|Buffer)\b|import\s*\(\s*[^"'\s]/, file);
+for (const invoke of [callTool,dispatch]) {
+  await assert.rejects(invoke("analyze_apple_ads_bids",{useSample:true,minClicks:1}),RangeError);
+  await assert.rejects(invoke("calculate_paywall_unit_economics",{useSample:true,cpi:1,price:1,
+    installToTrialRate:0.2,trialToPaidRate:0.5,periods:1}),RangeError);
+}
+assert.deepEqual(openapi().servers,[{url:"https://api.beyibo.com"}]);
 assert.equal(tools.length, 8);
 assert.deepEqual(catalog.filter(t=>t.tier==="free").map(t=>t.name), tools.map(t=>t.name));
 for (const {name} of tools.slice(0,7)) {

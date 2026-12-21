@@ -2,6 +2,9 @@
   "name": "beyibo-growth-api",
   "main": "worker/index.mjs",
   "compatibility_date": "2025-05-01",
+  "limits": { "cpu_ms": 5000 },
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["0 3 * * *"] },
   "vars": {
     "PRO_CREDITS": "500"
   },

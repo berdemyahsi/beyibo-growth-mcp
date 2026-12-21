@@ -103,7 +103,7 @@ export function decodeBuffer(buffer) {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
-function parseDelimited(text, delimiter, quoting = true) {
+export function parseDelimited(text, delimiter, quoting = true) {
   const rows = [];
   let row = [];
   let cell = "";
@@ -149,7 +149,7 @@ function countOutsideQuotes(line, delimiter) {
   return count;
 }
 
-function detectDelimiter(text) {
+export function detectDelimiter(text) {
   const lines = text.split(/\r\n|\r|\n/).slice(0, 40);
   const maxDelims = (l) => Math.max(...[",", "\t", ";"].map((d) => countOutsideQuotes(l, d)));
   // The "Search terms report" title line also matches the header regex, so require real delimiters.

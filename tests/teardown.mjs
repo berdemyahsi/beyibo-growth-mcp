@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { run } from "../src/engines/teardown.mjs";
+import { parseKeywordCsv } from "../src/engines/bids.mjs";
 const sample = run({ useSample: true });
 assert.deepEqual(sample, run({ useSample: true }));
 assert.ok(sample.qualified && sample.topIssues[0].spike.version);
@@ -11,4 +12,10 @@ assert.equal(report.qualified,true);
 assert.equal(report.topIssues[0].share,2/3);
 assert.ok(report.topIssues[0].quotes.every(q=>reviews.some(r=>r.body.includes(q.text))));
 assert.equal(run({reviews: ["Bad.", "Terrible.", "Awful."].map(body=>({rating:1,body}))}).qualified,false);
+const start = performance.now();
+run({reviews:Array.from({length:60},(_,i)=>({rating:1,body:"Crashes "+i+("x".repeat(3900))+" on startup."}))});
+run({reviews:Array.from({length:60},(_,i)=>({rating:1,body:"Crashes "+i+" ".repeat(3900)+"on startup."}))});
+parseKeywordCsv("(".repeat(240000)+",Spend,Trials\\nx,10,1");
+const elapsed = performance.now()-start;
+assert.ok(elapsed < 500, "Adversarial fixtures took "+elapsed+"ms");
 console.log("Teardown passed. Thresholds, deterministic evidence, spikes and experiments.");

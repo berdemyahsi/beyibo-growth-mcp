@@ -66,4 +66,43 @@ assert.equal(out.headers.get("X-Beyibo-Tier"),"pro");
 assert.equal(out.headers.get("X-Beyibo-Credits-Remaining"),"0");
 assert.deepEqual((await call({...args,_idempotencyKey:"key"},auth)).structuredContent,await out.json());
 assert.equal((await req(path,args,{...auth,"Idempotency-Key":"other"})).status,402);
+assert.equal((await req("/unknown")).status,404);
+assert.equal((await req("/v1/tools/unknown",{},{"Content-Type":"text/plain"})).status,404);
+assert.equal((await req("/health",undefined,{},"HEAD")).status,200);
+assert.ok((await rpc("tools/list")).tools.every(t=>!t.inputSchema.oneOf));
+const ping = {jsonrpc:"2.0",method:"ping",id:1};
+const notification = {jsonrpc:"2.0",method:"notifications/initialized"};
+assert.equal((await req("/mcp",[notification])).status,202);
+assert.deepEqual(await (await req("/mcp",[notification,ping])).json(),[{jsonrpc:"2.0",id:1,result:{}}]);
+for (const batch of [[],[[ping]],Array(21).fill(ping),[{...ping,method:"initialize"}]])
+  assert.equal((await (await req("/mcp",batch)).json()).error.code,-32600);
+assert.equal((await (await req(path,args,{...auth,"Idempotency-Key":"empty"})).json()).checkout_url,undefined);
+assert.equal((await req(path,{intent:"retry",reviews:[{body:"It crashes.",rating:1}]},headers)).status,200);
+assert.equal((await req(path,{useSample:true,appName:"private"})).status,400);
+const ip = value => ({"CF-Connecting-IP":value});
+assert.equal((await req(free,{baseUsdPrice:-1},ip("2001:db8::1"))).status,400);
+for (let i=0;i<20;i++) {
+  const r = await req(free,{baseUsdPrice:5},ip("2001:0db8:0:0:1::"+i));
+  assert.equal(r.headers.get("X-Beyibo-Credits-Remaining"),String(19-i));
+}
+const limited = await req(free,{baseUsdPrice:5},ip("2001:db8::2"));
+assert.equal(limited.status,429);
+assert.ok(+limited.headers.get("Retry-After")>0 && +limited.headers.get("Retry-After")<=86400);
+for (const address of ["160.79.111.255","153.61.208.0"])
+  assert.equal((await req(free,{baseUsdPrice:5},ip(address))).headers.get("X-Beyibo-Credits-Remaining"),"199");
+const csvText = 'Keyword,Spend,Trials\n'+'"test\nword",10,1\n'.repeat(500);
+assert.equal((await req("/v1/tools/analyze_apple_ads_bids",{csvText},ip("192.0.2.2"))).status,200);
+const feedback = "/v1/tools/send_feedback";
+assert.equal((await (await req(feedback,{useSample:true})).json()).recorded,false);
+assert.equal(env.DB.feedback.size,0);
+const saved = await (await req(feedback,{feedback:"example"},ip("192.0.2.3"))).json();
+assert.equal(saved.recorded,true);
+assert.equal(env.DB.feedback.get(saved.feedbackId).feedback,"example");
+const now = Date.now();
+const calls = env.DB.calls.get("id");
+calls.set("old",{reserved:now-35*86400000-1});
+env.DB.daily.set("2000-01-01|old",1);
+await worker.scheduled({scheduledTime:now},env,{});
+assert.ok(calls.has("key") && !calls.has("old"));
+assert.ok(!env.DB.daily.has("2000-01-01|old") && env.DB.daily.size>0);
 console.log("HTTP passed. MCP, REST, CORS, discovery, caps, upgrade hints, previews and paid replay.");
