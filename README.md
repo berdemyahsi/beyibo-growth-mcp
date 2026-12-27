@@ -1,10 +1,21 @@
 # beyibo-growth-mcp
 
-Eight offline-first tools for mobile growth teams: seven analytical engines (ad spend, subscription pricing, competitor copy, app reviews, ASO listings, paywall payback) plus `send_feedback` for agent self-reporting.
+The local stdio server offers eight tools for mobile growth teams. Seven analyze ad spend, subscription pricing, competitor copy, app reviews, ASO listings and paywall payback. Agents can also use `send_feedback`.
 
-Node.js 18+ · ESM · MIT · zero package dependencies. The server reads stdin and writes JSON-RPC to stdout. By default it makes zero network calls and has no API keys, telemetry, file uploads or account access. Operators who want an agent-feedback loop can opt in to Braintrust tracing (`BRAINTRUST_API_KEY`) and Braintrust Patterns, or local NDJSON trace logging (`BEYIBO_MCP_TRACE_LOG`). Your MCP client may still send tool inputs and outputs to its model provider. Remove personal data before sharing reviews.
+Node.js 18+ · ESM · MIT · zero package dependencies. The local server reads stdin and writes JSON-RPC to stdout. By default it makes zero network calls and has no API keys, telemetry, file uploads or account access. Operators who want an agent-feedback loop can opt in to Braintrust tracing (`BRAINTRUST_API_KEY`) and Braintrust Patterns, or local NDJSON trace logging (`BEYIBO_MCP_TRACE_LOG`). Your MCP client may still send tool inputs and outputs to its model provider. Remove personal data before sharing reviews.
 
 [Beyibo](https://beyibo.com/) · [Free web tools](https://beyibo.com/tools/) · [Growth Studio for Chrome](https://chromewebstore.google.com/detail/beyibo-growth-studio-%E2%80%94-5/efdkigkoeoohpkhnahnbfdcdcdccijcp) · [Glama listing](https://glama.ai/mcp/servers/berdemyahsi/beyibo-growth-mcp)
+
+## Hosted MCP and REST
+
+Connect a Streamable HTTP client to `https://api.beyibo.com/mcp` or see the [REST API](https://api.beyibo.com/openapi.json). Free tools and sample calls require no key. Hosted requests send inputs to the service. The hosted catalog also includes the Pro review teardown, available to preview with `{"useSample":true}`.
+
+### Hosted privacy and retention
+
+- **Free calls and license exchanges.** Usage records contain a UTC day, a counter and a full SHA-256 digest of a secret salt, day, scope and IPv4 address or IPv6 /64 prefix. The counter table omits raw IPs. Cloud Run uses the last forwarded address, falling back to the socket peer. Verify the forwarding chain when adding a proxy.
+- **Pro.** Polar validates license keys. The database stores the API key hash, license ID, lease expiry and credit allocation. Replay records include the idempotency key, input digest, reservation token and time, and the result, which can include review excerpts. Avoid personal data in inputs and idempotency keys.
+- **Feedback and cleanup.** Real `send_feedback` submissions save all supplied fields. Cleanup deletes calls older than 35 days and daily counters from before the previous two UTC days. It leaves key records and feedback in place. The Worker config schedules daily cleanup. Cloud Run's six-hour timer runs only while the instance is active, so deletion can lag. Use scheduled cleanup against the same database for reliable retention.
+- **Platform logs.** [Cloud Run request logs](https://cloud.google.com/run/docs/logging) are separate from application counters. Google Cloud can record the [request URL, remote IP and user agent](https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#HttpRequest). Keep credentials out of URLs. The project's `_Default` log bucket [defaults to 30 days](https://cloud.google.com/logging/quotas#logs_retention_periods). Check actual exclusions, exports and retention in Cloud Logging. This repository configures no exclusion.
 
 ## Glama
 
@@ -158,13 +169,25 @@ Each accepts an optional string argument named `context`.
 | `beyibo://samples/ads.json` | 20 fictional ads |
 | `beyibo://samples/reviews.json` | 36 fictional reviews |
 
+## Production origin and Cloud Run storage
+
+Use the **Cloudflare Worker with its native D1 `DB` binding** as the primary production origin for `api.beyibo.com`. Keep Cloud Run as a fallback. Its [D1 HTTPS adapter](https://developers.cloudflare.com/api/d1/methods/query/) shares the Cloudflare account user's API budget. Both run the same queries in `worker/meter.mjs`, including a single batch per credit reservation.
+
+1. Apply `migrations/0001_usage.sql` once to a new D1 database. Point every revision and any Worker binding in `wrangler.jsonc` at the same database. Existing instance-local SQLite data does not migrate automatically.
+2. Set `CLOUDFLARE_ACCOUNT_ID` and `D1_DATABASE_ID`. Supply `D1_API_TOKEN` with D1 write access and a high-entropy `IP_HASH_SALT` (at least 16 characters after trimming) through Secret Manager. Prefer a dedicated Cloudflare user for the token. Share the salt across instances and the Worker. Rotating it changes the daily quota buckets.
+3. Remove `SQLITE_PATH` from the production service. The server rejects local storage in production or on Cloud Run. It checks the salt, D1 access and schema before listening. A failed database request stops the metered operation. Monitor [Cloudflare API limits](https://developers.cloudflare.com/fundamentals/api/reference/limits/) since a paid call uses multiple requests.
+
+Each Cloud Run D1 instance allows five metered calls in a burst per IPv4 address or IPv6 /64 and refills one per second. It caches exhausted daily buckets and unknown key hashes locally. These limits reset on restart and cannot enforce a shared budget across instances or clients. REST clients should honor `Retry-After` on HTTP 429. MCP clients receive the header with the tool error. Only the startup schema check retries automatically.
+
+Local HTTP development requires Node.js 22.13+ and an `IP_HASH_SALT` of at least 16 characters. Set `SQLITE_PATH` to an explicit local database file before running `node server/cloudrun.mjs`. Tests can use `:memory:` explicitly. Never mount SQLite on Cloud Storage FUSE.
+
 ## Verify locally
 
 ```sh
-node tests/run-tests.mjs
+npm run test:all
 npm pack --dry-run
 ```
 
-The suite runs `node --check` on every module, spawns the CLI, checks both framing modes, and reports spawn-to-initialize latency. Timings depend on the host. The server loads tools, resources and analytics engines on demand.
+Use Node.js 22.13+ for the full suite. It runs `node --check` on every module, exercises both CLI framing modes and checks the Worker and Cloud Run servers. D1 HTTP tests use a local SQLite fixture. Timings depend on the host.
 
 [Standard stdio](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports) uses one UTF-8 JSON-RPC message per line. The server negotiates 2024-11-05 or 2025-03-26, defaults to the latter for unsupported versions, and also accepts byte-counted Content-Length frames. Send `initialize` and `notifications/initialized` before tool discovery. The input limit is 8 MiB per frame, 5,000 CSV rows or reviews, 1,000,000 CSV characters and 500 ads. Split larger inputs by market or campaign and check each report window independently.

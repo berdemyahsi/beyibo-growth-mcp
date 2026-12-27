@@ -3,7 +3,7 @@ import { webcrypto } from "node:crypto";
 import { handle } from "../worker/index.mjs";
 import { MemoryMeter, hash } from "../worker/meter.mjs";
 globalThis.crypto ??= webcrypto;
-const env = { DB:new MemoryMeter(), POLAR_ORGANIZATION_ID:"org", POLAR_API_BENEFIT_ID:"benefit" };
+const env = { DB:new MemoryMeter(), IP_HASH_SALT:"stable-test-salt", POLAR_ORGANIZATION_ID:"org", POLAR_API_BENEFIT_ID:"benefit" };
 const exchange = fetcher => handle(new Request("https://test/v1/auth/exchange", {
   method:"POST",headers:{"Content-Type":"application/json"},body:'{"license_key":"secret"}'
 }), env, fetcher);
@@ -21,7 +21,7 @@ assert.equal((await exchange(()=>new Response(null,{status:503}))).status,502);
 assert.equal((await exchange(()=>{throw Error()})).status,502);
 const {api_key,credits_remaining} = await (await exchange(mock({}))).json();
 assert.equal(credits_remaining,1);
-assert.match(api_key,/^byb_live_/);
+assert.match(api_key,/^byb_live_[0-9a-f]{64}$/);
 const account = env.DB.lookup(await hash(api_key));
 assert.ok(!JSON.stringify([...env.DB.accounts.values()]).includes(api_key));
 assert.equal((await exchange(mock({}))).status,429);

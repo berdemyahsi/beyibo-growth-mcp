@@ -28,12 +28,9 @@ function exceedsRows(name, csv) {
   return splitDelimited(text, detectLayout(text)?.delimiter, 502).length > 501;
 }
 
-export async function dailyLimit(request, env, scope = "free") {
-  const ip = request.headers.get("CF-Connecting-IP") || "local";
-  const [a,b,c] = ip.split(".").map(Number);
-  const claude = !ip.includes(":") && ((a === 160 && b === 79 && c >= 104 && c <= 111) ||
-    (a === 153 && b === 61 && c >= 208 && c <= 223));
-  const limit = scope === "exchange" ? 10 : claude ? 200 : 20;
+export const validSalt = salt => typeof salt === "string" && salt.trim().length >= 16;
+
+export function clientNetwork(ip) {
   let network = ip;
   if (ip.includes(":")) {
     // URL canonicalizes compressed IPv6 addresses and embedded IPv4 tails.
@@ -43,9 +40,26 @@ export async function dailyLimit(request, env, scope = "free") {
     const zeros = Array(8 - head.length - tail.length).fill("0");
     network = [...head, ...zeros, ...tail].slice(0,4).join(":");
   }
-  const now = Date.now(), day = new Date(now).toISOString().slice(0,10);
-  const bucket = day + "|" + await hash(JSON.stringify([env.IP_HASH_SALT || "", day, scope, network]));
-  const remaining = await meter(env.DB).free(bucket, limit);
+  return network;
+}
+
+export async function dailyLimit(request, env, scope = "free") {
+  if (!validSalt(env.IP_HASH_SALT)) throw failure(503, "Daily metering unavailable");
+  const ip = request.headers.get("CF-Connecting-IP") || "local";
+  const [a,b,c] = ip.split(".").map(Number);
+  const claude = !ip.includes(":") && ((a === 160 && b === 79 && c >= 104 && c <= 111) ||
+    (a === 153 && b === 61 && c >= 208 && c <= 223));
+  const limit = scope === "exchange" ? 10 : claude ? 200 : 20;
+  const network = clientNetwork(ip);
+  const guard = env.D1_GUARD;
+  const now = guard?.clock() ?? Date.now(), day = new Date(now).toISOString().slice(0,10);
+  const bucket = day + "|" + await hash(JSON.stringify([env.IP_HASH_SALT, day, scope, network]));
+  let remaining = -1;
+  if (!guard?.exhausted(bucket)) {
+    guard?.admit(request, network);
+    remaining = await meter(env.DB).free(bucket, limit);
+    if (remaining <= 0) guard?.markExhausted(bucket);
+  }
   if (remaining < 0) {
     const err = failure(429, "Daily " + scope + " limit reached");
     err.headers = { "Retry-After": String(Math.ceil((86400000 - now % 86400000) / 1000)) };

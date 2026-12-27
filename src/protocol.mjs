@@ -1,7 +1,7 @@
 import { createTracer } from "./tracing.mjs";
 
 const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
-const serverInfo = { name: "beyibo-growth-mcp", version: "1.1.0" };
+const serverInfo = { name: "beyibo-growth-mcp", version: "1.1.1" };
 const error = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 export const parseError = () => error(null, -32700, "Parse error");
 const invalid = () => error(null, -32600, "Invalid Request");

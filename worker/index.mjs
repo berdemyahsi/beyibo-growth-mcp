@@ -56,7 +56,7 @@ export async function handle(request, env = {}, fetcher = fetch) {
   try {
     res = await route(request, env, url.pathname, fetcher);
   } catch (err) {
-    if (!err.status && !(err instanceof SyntaxError)) console.error(err);
+    if (!err.status && !(err instanceof SyntaxError)) console.error("Hosted request failed");
     if (err instanceof SyntaxError && url.pathname === "/mcp")
       res = Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, { status: 400 });
     else res = Response.json(err.payload ?? { error: err instanceof SyntaxError ? "Invalid JSON" : "Internal error" },

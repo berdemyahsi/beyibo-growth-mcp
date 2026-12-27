@@ -1,4 +1,5 @@
 FROM node:22-alpine
+LABEL org.opencontainers.image.description="Hosted and offline MCP tools for app ads, pricing, reviews, ASO and paywall economics."
 
 WORKDIR /app
 
@@ -11,7 +12,6 @@ COPY server ./server
 
 ENV NODE_ENV=production
 ENV PORT=8080
-ENV SQLITE_PATH=/tmp/beyibo-growth-usage.sqlite
 
 USER node
 EXPOSE 8080

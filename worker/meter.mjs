@@ -40,7 +40,7 @@ export function meter(db, clock = Date.now) {
     async reserve(account, key, digest, token) {
       const id = account.license_id;
       const now = clock(), since = monthStart(now);
-      // D1 batches are transactional. Outstanding reservations also consume credit.
+      // The conditional INSERT counts outstanding reservations in the same statement.
       const [, , found, balance] = await db.batch([
         sql("DELETE FROM calls WHERE license_id=? AND response IS NULL AND reserved<?", id, now-300000),
         sql(`INSERT OR IGNORE INTO calls SELECT license_id,?,?,?,?,NULL FROM api_keys
@@ -132,7 +132,12 @@ export async function paid(store, account, key, input, execute) {
     await store.finish(account.license_id, key, token, JSON.stringify(data));
     return { data, remaining };
   } catch (err) {
-    await store.finish(account.license_id, key, token, null);
+    try {
+      await store.finish(account.license_id, key, token, null);
+    } catch (cleanup) {
+      // Preserve the original throttle and Retry-After if releasing the reservation also fails.
+      if (err.status !== 429) throw cleanup;
+    }
     throw err;
   }
 }
