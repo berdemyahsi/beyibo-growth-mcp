@@ -49,6 +49,13 @@ for (const body of [{reviews:Array(201).fill({})},{ads:Array(101).fill({})},
   {csvText:"h\n"+"x\n".repeat(501)},{csvText:"x".repeat(250001)}])
   assert.equal((await req("/v1/tools/cluster_app_reviews",body)).status,413);
 const free = "/v1/tools/calculate_ppp_pricing";
+for (const salt of [undefined, "", "  ", "x".repeat(15), "  padded  ".padEnd(20)]) {
+  env.IP_HASH_SALT = salt;
+  assert.equal((await req(free,{baseUsdPrice:5})).status,503);
+  assert.equal((await req("/v1/auth/exchange",{license_key:"test"})).status,503);
+  assert.equal(env.DB.daily.size,0);
+}
+env.IP_HASH_SALT = "stable-test-salt";
 for (let i=19;i>=0;i--) {
   const response = await req(free,{baseUsdPrice:5});
   assert.equal(response.headers.get("X-Beyibo-Credits-Remaining"),String(i));
@@ -56,8 +63,9 @@ for (let i=19;i>=0;i--) {
 assert.equal((await req(free,{baseUsdPrice:5})).status,429);
 assert.equal((await req(free,{useSample:true})).status,200);
 assert.equal((await req(free,{baseUsdPrice:5},{"CF-Connecting-IP":"192.0.2.1"})).status,200);
-const auth = {Authorization:"Bearer byb_live_test"};
-env.DB.issue(await hash("byb_live_test"),"id",Date.now()+60000,1);
+const key = "byb_live_" + "a".repeat(64);
+const auth = {Authorization:"Bearer " + key};
+env.DB.issue(await hash(key),"id",Date.now()+60000,1);
 assert.equal((await req(path,args,auth)).status,400);
 const headers = {...auth,"Idempotency-Key":"key"};
 assert.equal((await req(path,{reviews:[]},headers)).status,400);

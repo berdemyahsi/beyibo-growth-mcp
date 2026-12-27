@@ -1,7 +1,9 @@
 import { resources, readResource, prompts, getPrompt } from "../src/catalog.mjs";
 import { catalog, execute, usageHeaders } from "./rest.mjs";
 
-export const version = "1.1.0";
+const retryTime = value => /^\d+$/.test(value) ? Date.now() + Number(value) * 1000 : Date.parse(value);
+
+export const version = "1.1.1";
 export async function mcp(request, env, msg, fetcher) {
   const { id, method, params = {} } = msg ?? {};
   const error = (code, message) => Response.json({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
@@ -12,7 +14,9 @@ export async function mcp(request, env, msg, fetcher) {
     const results = [], headers = new Headers();
     for (const item of msg) {
       const response = await mcp(request, env, item, fetcher);
-      if (response.headers.has("Retry-After")) headers.set("Retry-After", response.headers.get("Retry-After"));
+      const retry = response.headers.get("Retry-After"), previous = headers.get("Retry-After");
+      // A later local burst denial must not shorten the provider's cooldown.
+      if (retry && (!previous || retryTime(retry) > retryTime(previous))) headers.set("Retry-After", retry);
       if (response.status !== 202) results.push(await response.json());
     }
     return results.length ? Response.json(results, { headers }) : new Response(null, { status: 202 });
@@ -53,7 +57,7 @@ export async function mcp(request, env, msg, fetcher) {
         const out = await execute(request, env, params.name, params.arguments ?? {}, true, fetcher);
         return result(out.data, false, usageHeaders(out));
       } catch (err) {
-        if (!err.payload) console.error(err);
+        if (!err.payload) console.error("MCP tool call failed");
         return err.payload ? result(err.payload, true, err.headers) : error(-32603, "Internal error");
       }
     }

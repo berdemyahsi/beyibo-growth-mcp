@@ -7,7 +7,7 @@
   ],
   "info": {
     "title": "Beyibo Growth API",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "description": "Hosted limits per request are 250,000 characters. Each tool accepts up to 500 CSV data rows, 200 reviews or 100 ads."
   },
   "paths": {
@@ -218,12 +218,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -362,12 +362,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -501,12 +501,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -653,12 +653,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -817,12 +817,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -985,12 +985,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -1159,12 +1159,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -1332,12 +1332,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -1494,12 +1494,12 @@
             "description": "Hosted payload limit exceeded"
           },
           "429": {
-            "description": "Daily limit reached",
+            "description": "Rate limit or daily quota reached",
             "headers": {
               "Retry-After": {
-                "description": "Seconds to UTC midnight",
+                "description": "Delay in seconds or HTTP date",
                 "schema": {
-                  "type": "integer"
+                  "type": "string"
                 }
               }
             }
@@ -1705,6 +1705,17 @@
           },
           "413": {
             "description": "Hosted payload limit exceeded"
+          },
+          "429": {
+            "description": "Rate limit or daily quota reached",
+            "headers": {
+              "Retry-After": {
+                "description": "Delay in seconds or HTTP date",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "description": "Request failed",

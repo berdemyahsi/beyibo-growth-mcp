@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 process.chdir(fileURLToPath(new URL("../", import.meta.url)));
 const bin = "bin/beyibo-growth-mcp.mjs";
+const pkg = JSON.parse(readFileSync("package.json"));
 let passed = 0;
 async function test(label, fn) {
   try { await fn(); }
@@ -25,8 +26,7 @@ for (const file of modules) await test("syntax " + file, () => {
   const result = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
 });
-await test("package, executable and registry agree", () => {
-  const pkg = JSON.parse(readFileSync("package.json"));
+await test("package, executable, hosted MCP and registry agree", () => {
   const manifest = JSON.parse(readFileSync("server.json"));
   assert.deepEqual(pkg.dependencies, {});
   assert.equal(pkg.bin[pkg.name], "./" + bin);
@@ -35,6 +35,10 @@ await test("package, executable and registry agree", () => {
   assert.equal(manifest.packages[0].identifier, `ghcr.io/berdemyahsi/${pkg.name}:${pkg.version}`);
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.packages[0].transport.type, "stdio");
+  assert.deepEqual(manifest.remotes, [{ type: "streamable-http", url: "https://api.beyibo.com/mcp" }]);
+  assert.match(manifest.description, /hosted/i);
+  assert.equal(JSON.parse(readFileSync("gemini-extension.json")).version, pkg.version);
+  assert.equal(JSON.parse(readFileSync("docs/openapi.json")).info.version, pkg.version);
 });
 const request = (id, method, params) => ({ jsonrpc: "2.0", id, method, params });
 const initialize = protocolVersion => request(0, "initialize", {
@@ -139,7 +143,7 @@ for (const framed of [false, true]) {
       const hello = await read();
       console.log("Spawn to initialize response", (performance.now() - start).toFixed(2), "ms");
       assert.deepEqual(hello, { jsonrpc: "2.0", id: 0, result: {
-        protocolVersion: version, serverInfo: { name: "beyibo-growth-mcp", version: "1.1.0" },
+        protocolVersion: version, serverInfo: { name: pkg.name, version: pkg.version },
         capabilities: { tools: {}, resources: {}, prompts: {} }
       } });
       send(initialized);

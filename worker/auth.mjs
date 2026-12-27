@@ -22,11 +22,20 @@ export async function exchange(body, env, fetcher) {
 
 export async function authenticate(request, env, fetcher) {
   const header = request.headers.get("Authorization");
-  if (!header) throw failure(402, "Pro license required", upgrade);
-  const key = /^Bearer (byb_live_\S+)$/i.exec(header)?.[1];
+  if (header === null) throw failure(402, "Pro license required", upgrade);
+  const key = header.slice(7);
+  if (!/^Bearer /i.test(header) || !/^byb_live_[0-9a-f]{64}$/.test(key))
+    throw failure(401, "Invalid API key");
+  const keyHash = await hash(key);
+  const guard = env.D1_GUARD;
+  if (guard?.unknown(keyHash)) throw failure(401, "Invalid API key");
+  guard?.admit(request);
   const store = meter(env.DB);
-  const account = key && await store.lookup(await hash(key));
-  if (!account) throw failure(401, "Invalid API key");
+  const account = await store.lookup(keyHash);
+  if (!account) {
+    guard?.markUnknown(keyHash);
+    throw failure(401, "Invalid API key");
+  }
   if (account.expires <= Date.now()) {
     let license;
     try {

@@ -43,9 +43,9 @@ export function openapi() {
   }
   for (const { post } of Object.values(paths)) if (post) {
     post.responses[413] = { description: "Hosted payload limit exceeded" };
-    if (post["x-tier"] !== "pro" && post.operationId !== "mcp")
-      post.responses[429] = { description: "Daily limit reached", headers: {
-        "Retry-After": { description: "Seconds to UTC midnight", schema: { type: "integer" } }
+    if (post.operationId !== "mcp")
+      post.responses[429] = { description: "Rate limit or daily quota reached", headers: {
+        "Retry-After": { description: "Delay in seconds or HTTP date", schema: { type: "string" } }
       } };
   }
   return { openapi: "3.1.0", servers: [{ url: "https://api.beyibo.com" }],

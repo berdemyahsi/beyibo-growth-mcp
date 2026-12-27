@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createCloudRunServer } from "../server/cloudrun.mjs";
 
-const { server } = createCloudRunServer({ dbPath: ":memory:", env: { IP_HASH_SALT: "test-salt" } });
+const { version } = JSON.parse(readFileSync("package.json"));
+const { server } = await createCloudRunServer({
+  dbPath: ":memory:", env: { NODE_ENV: "test", K_SERVICE: undefined, IP_HASH_SALT: "stable-test-salt" }
+});
 
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const { port } = server.address();
@@ -14,6 +18,7 @@ try {
   const healthJson = await health.json();
   assert.equal(healthJson.ok, true);
   assert.equal(healthJson.service, "beyibo-growth-api");
+  assert.equal(healthJson.version, version);
 
   const head = await fetch(`${base}/health`, { method: "HEAD" });
   assert.equal(head.status, 200);
@@ -33,6 +38,7 @@ try {
   assert.equal(initRes.status, 200);
   const initBody = await initRes.json();
   assert.equal(initBody.result.protocolVersion, "2025-03-26");
+  assert.equal(initBody.result.serverInfo.version, version);
 
   const callRes = await fetch(`${base}/mcp`, {
     method: "POST",
